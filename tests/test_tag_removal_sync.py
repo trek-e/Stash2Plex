@@ -292,7 +292,7 @@ class TestStudioRemovalClearsCollection:
         result = worker._update_metadata(mock_plex_item, data)
 
         assert 'collection' in result.fields_updated
-        mock_plex_item.edit.assert_any_call(**{'collection.locked': 1})
+        mock_plex_item.edit.assert_any_call(**{'collection.locked': 1, 'collection[].tag.tag-': 'Old Studio'})
 
     def test_present_studio_still_adds_to_collection(self, worker):
         """Regression guard: populated studio must still add to collection."""
@@ -313,4 +313,4 @@ class TestStudioRemovalClearsCollection:
         result = worker._update_metadata(mock_plex_item, data)
 
         assert 'collection' in result.fields_updated
-        mock_plex_item.edit.assert_any_call(**{'collection[0].tag.tag': 'New Studio'})
+        mock_plex_item.edit.assert_any_call(**{'collection[0].tag.tag': 'New Studio', 'collection.locked': 1})

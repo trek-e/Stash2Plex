@@ -43,5 +43,5 @@ def create_progress_logger():
     Returns:
         log_progress function that reports task progress to Stash UI.
     """
-    def log_progress(p): print(f"\x01p\x02{p}")
+    def log_progress(p): print(f"\x01p\x02{p}", file=sys.stderr)
     return log_progress

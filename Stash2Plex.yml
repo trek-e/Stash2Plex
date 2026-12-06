@@ -114,7 +114,7 @@ settings:
     type: NUMBER
   poll_interval:
     displayName: Poll Interval
-    description: "Seconds between queue polls (default: 30)"
+    description: "Seconds between queue polls (default: 1.0)"
     type: NUMBER
   strict_matching:
     displayName: Strict Matching

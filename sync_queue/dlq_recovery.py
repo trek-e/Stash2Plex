@@ -11,13 +11,15 @@ Three components:
 3. Idempotent recovery with three-gate validation
 """
 
+import os
 import pickle
 import re
 import sqlite3
 from dataclasses import dataclass, field
-from typing import List, TYPE_CHECKING
+from typing import List, Optional, TYPE_CHECKING
 
 from plex.health import check_plex_health
+from sync_queue.dlq import DeadLetterQueue
 from sync_queue.operations import get_queued_scene_ids, enqueue
 
 if TYPE_CHECKING:
@@ -296,7 +298,8 @@ def recover_outage_jobs(
     queue: "SQLiteAckQueue",
     stash,
     plex_client: "PlexClient",
-    data_dir: str
+    data_dir: str,
+    dlq: Optional["DeadLetterQueue"] = None,
 ) -> RecoveryResult:
     """
     Recover DLQ entries with three-gate validation.
@@ -337,6 +340,11 @@ def recover_outage_jobs(
     queue_path = queue.path
     already_queued = get_queued_scene_ids(queue_path)
 
+    # Resolve DLQ handle if available so recovered entries can be deleted
+    dlq_instance = dlq
+    if dlq_instance is None and data_dir and os.path.exists(os.path.join(data_dir, 'dlq.db')):
+        dlq_instance = DeadLetterQueue(data_dir)
+
     # Process each DLQ entry
     for entry in dlq_entries:
         scene_id = entry['scene_id']
@@ -359,6 +367,12 @@ def recover_outage_jobs(
             data = job.get('data', {})
 
             enqueue(queue, scene_id, update_type, data)
+
+            # Remove recovered entry from DLQ so it is not re-enqueued after
+            # the 7-day completed_window expires.
+            entry_id = entry.get('id')
+            if dlq_instance is not None and entry_id is not None:
+                dlq_instance.delete_by_id(entry_id)
 
             # Track success
             result.recovered += 1

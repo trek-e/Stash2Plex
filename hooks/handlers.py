@@ -137,6 +137,33 @@ def requires_plex_sync(update_data: dict) -> bool:
     return False
 
 
+def _parse_timestamp(value) -> Optional[float]:
+    """Parse a numeric or ISO-8601 timestamp into a UTC epoch float."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        try:
+            return float(s)
+        except ValueError:
+            pass
+        try:
+            from datetime import datetime, timezone
+            if s.endswith('Z'):
+                s = s[:-1] + '+00:00'
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            return None
+    return None
+
+
 def on_scene_update(
     scene_id: int,
     update_data: dict,
@@ -170,6 +197,12 @@ def on_scene_update(
     """
     start = time.time()
 
+    try:
+        scene_id = int(scene_id)
+    except (TypeError, ValueError):
+        log_error(f"Invalid scene_id: {scene_id!r}")
+        return False
+
     # Skip if scan/generate job is running (Auto Tag and Identify are NOT
     # blocked — they add meaningful metadata. Only file scans and generate
     # jobs are suppressed to avoid noise from filesystem-only updates.)
@@ -187,15 +220,15 @@ def on_scene_update(
     # Filter: Timestamp comparison for late update detection
     if sync_timestamps is not None:
         # Try to get updated_at from Stash hook data
-        # Fallback to current time if field missing (Stash may not always provide it)
-        stash_updated_at = update_data.get('updated_at')
+        # Fallback to current time if field missing or unparseable
+        stash_updated_at = _parse_timestamp(update_data.get('updated_at'))
         if stash_updated_at is None:
-            # Stash didn't provide updated_at - use current time as proxy
+            # Stash didn't provide a valid updated_at - use current time as proxy
             # This means we'll re-sync, which is safe (idempotent)
             stash_updated_at = time.time()
 
         last_synced = sync_timestamps.get(scene_id)
-        if last_synced and stash_updated_at <= last_synced:
+        if last_synced is not None and stash_updated_at <= last_synced:
             log_trace(f"Scene {scene_id} already synced (Stash: {stash_updated_at} <= Last: {last_synced})")
             return False
 
@@ -303,6 +336,8 @@ def on_scene_update(
             # Add optional fields from validated model
             if validated.details is not None:
                 sanitized_data['details'] = validated.details
+            elif 'details' in update_data:
+                sanitized_data['details'] = None
             if validated.rating100 is not None:
                 sanitized_data['rating100'] = validated.rating100
             if validated.date is not None:

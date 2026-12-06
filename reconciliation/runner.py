@@ -66,6 +66,11 @@ class ReconciliationRunner:
         )
         result = engine.run(scope=scope)
 
+        if result.errors:
+            log_warn("Reconciliation aborted with errors; skipping scheduler state update")
+            self._log_result(result)
+            return result
+
         scope_label = _SCOPE_LABELS.get(scope, scope)
         if is_startup:
             scope_label = f"{scope_label} (startup)"

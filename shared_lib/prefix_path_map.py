@@ -43,20 +43,35 @@ def parse_prefix_mappings(raw: Optional[str]) -> List[Tuple[str, str]]:
             log_warn(f"Invalid path map entry (missing '=>'): {item}")
             continue
         src, dst = item.split('=>', 1)
-        src = src.strip().rstrip('/')
-        dst = dst.strip().rstrip('/')
+        src = src.strip().replace('\\', '/').rstrip('/')
+        dst = dst.strip().replace('\\', '/').rstrip('/')
         if not src or not dst:
             continue
         pairs.append((src, dst))
     return pairs
 
 
+def _is_windows_or_unc(path: str) -> bool:
+    """Return True if normalized path is a Windows drive (C:/...) or UNC (//server/...) path."""
+    return path.startswith('//') or (len(path) >= 2 and path[0].isalpha() and path[1] == ':')
+
+
 def _apply_prefix(path: str, mappings: List[Tuple[str, str]]) -> str:
     """Apply the first matching (src, dst) prefix pair to `path`."""
-    normalized = path.replace('\\\\', '/')
+    normalized = path.replace('\\', '/')
     for src, dst in mappings:
-        if normalized.startswith(src + '/') or normalized == src:
-            return dst + normalized[len(src):]
+        src_norm = src.replace('\\', '/').rstrip('/')
+        dst_norm = dst.replace('\\', '/').rstrip('/')
+        if not src_norm:
+            continue
+        if _is_windows_or_unc(src_norm) or _is_windows_or_unc(normalized):
+            norm_cmp = normalized.lower()
+            src_cmp = src_norm.lower()
+        else:
+            norm_cmp = normalized
+            src_cmp = src_norm
+        if norm_cmp.startswith(src_cmp + '/') or norm_cmp == src_cmp:
+            return dst_norm + normalized[len(src_norm):]
     return normalized
 
 

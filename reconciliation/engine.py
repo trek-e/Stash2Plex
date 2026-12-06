@@ -7,7 +7,7 @@ and enqueue discovered gaps.
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import os
 import urllib.parse
 import urllib.request
@@ -107,25 +107,19 @@ class GapDetectionEngine:
         try:
             scenes = self._fetch_stash_scenes(scope)
 
-            # Optional Plex unmatched pre-filter for missing-metadata scope.
-            # Uses Plex API unmatched=1 to avoid scanning the full Stash set.
             if scope == "missing_metadata":
                 use_unmatched = os.getenv("STASH2PLEX_RECONCILE_USE_PLEX_UNMATCHED", "1").lower() not in ("0", "false", "no")
                 if use_unmatched:
-                    try:
-                        unmatched_paths = self._fetch_plex_unmatched_paths()
-                        if unmatched_paths:
-                            before = len(scenes)
-                            scenes = [
-                                s for s in scenes
-                                if (s.get('files') and s['files'][0].get('path') in unmatched_paths)
-                            ]
-                            log_info(
-                                f"Scope 'missing_metadata': filtered by Plex unmatched paths "
-                                f"{before} -> {len(scenes)}"
-                            )
-                    except Exception as e:
-                        log_warn(f"Plex unmatched pre-filter failed, continuing full set: {e}")
+                    unmatched_paths = self._fetch_plex_unmatched_paths()
+                    before = len(scenes)
+                    scenes = [
+                        s for s in scenes
+                        if (s.get('files') and s['files'][0].get('path') in unmatched_paths)
+                    ]
+                    log_info(
+                        f"Scope 'missing_metadata': filtered by Plex unmatched paths "
+                        f"{before} -> {len(scenes)}"
+                    )
 
                 # Optional cap after pre-filter (0 disables cap).
                 cap = int(os.getenv("STASH2PLEX_RECONCILE_MAX_SCENES", "0") or "0")
@@ -153,26 +147,10 @@ class GapDetectionEngine:
         # Special path: missing_metadata mode is now driven directly by Plex
         # unmatched list (source of truth), not matcher/cache confidence.
         if scope == "missing_metadata":
-            try:
-                unmatched_paths = self._fetch_plex_unmatched_paths()
-            except Exception as e:
-                result.errors.append(f"Failed to fetch Plex unmatched paths: {e}")
-                log_error(f"Failed to fetch Plex unmatched paths: {e}")
-                return result
-
-            filtered_scenes = [
-                s for s in scenes
-                if (s.get('files') and s['files'][0].get('path') in unmatched_paths)
-            ]
-            log_info(
-                f"Scope 'missing_metadata': unmatched-driven candidate set "
-                f"{len(scenes)} -> {len(filtered_scenes)}"
-            )
-
-            # Build gap list directly from unmatched candidates that have
-            # meaningful Stash metadata to push.
+            # Build gap list directly from the unmatched-filtered candidate set
+            # that have meaningful Stash metadata to push.
             empty_gaps = []
-            for scene in filtered_scenes:
+            for scene in scenes:
                 if not has_meaningful_metadata(scene):
                     continue
                 try:
@@ -266,14 +244,14 @@ class GapDetectionEngine:
 
         if scope == "recent":
             # Last 24 hours by date added (created_at), not metadata update date
-            yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+            yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
             log_debug(f"Fetching scenes added since {yesterday}")
             scenes = self.stash.find_scenes(
                 f={"created_at": {"value": yesterday, "modifier": "GREATER_THAN"}},
                 fragment=fragment
             )
         elif scope == "recent_7days":
-            week_ago = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+            week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
             log_debug(f"Fetching scenes added since {week_ago}")
             scenes = self.stash.find_scenes(
                 f={"created_at": {"value": week_ago, "modifier": "GREATER_THAN"}},
@@ -395,19 +373,37 @@ class GapDetectionEngine:
             if not section_key:
                 continue
 
-            params = {
-                'unmatched': '1',
-                'X-Plex-Token': self.config.plex_token,
-            }
-            url = f"{self.config.plex_url.rstrip('/')}/library/sections/{section_key}/all?{urllib.parse.urlencode(params)}"
-            with urllib.request.urlopen(url, timeout=30) as resp:
-                xml_data = resp.read()
+            page_size = 500
+            start = 0
+            while True:
+                params = {
+                    'unmatched': '1',
+                    'X-Plex-Container-Start': str(start),
+                    'X-Plex-Container-Size': str(page_size),
+                }
+                url = f"{self.config.plex_url.rstrip('/')}/library/sections/{section_key}/all?{urllib.parse.urlencode(params)}"
+                req = urllib.request.Request(
+                    url,
+                    headers={'X-Plex-Token': self.config.plex_token},
+                )
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    xml_data = resp.read()
 
-            root = ET.fromstring(xml_data)
-            for part in root.findall('.//Part'):
-                p = part.attrib.get('file')
-                if p:
-                    out.add(self._map_unmatched_path_to_stash(p, mappings))
+                root = ET.fromstring(xml_data)
+                for part in root.findall('.//Part'):
+                    p = part.attrib.get('file')
+                    if p:
+                        out.add(self._map_unmatched_path_to_stash(p, mappings))
+
+                total_size_str = root.attrib.get('totalSize')
+                size_str = root.attrib.get('size')
+                if total_size_str is None or size_str is None:
+                    break
+                total_size = int(total_size_str)
+                page_count = int(size_str)
+                start += page_count
+                if page_count <= 0 or start >= total_size:
+                    break
 
         log_info(f"Plex unmatched pre-filter discovered {len(out)} file path(s)")
         if mappings:
@@ -502,13 +498,27 @@ class GapDetectionEngine:
             if not file_path:
                 continue
 
+            try:
+                scene_id_int = int(scene_id)
+            except (TypeError, ValueError):
+                continue
+
             # If scene has sync timestamp, it's already matched to a Plex item.
-            # Still need to fetch Plex metadata for empty-metadata detection —
-            # a scene may have been synced before metadata was available (e.g.,
-            # synced during scan before Auto Tag added performers/studios/tags).
-            if int(scene_id) in sync_timestamps:
+            # Skip expensive Plex matcher when scene is already up-to-date
+            # (updated_at <= sync_timestamps[scene_id_int]).
+            if scene_id_int in sync_timestamps:
                 matched_paths.add(file_path)
-                # Fall through to matcher below to also get Plex metadata
+                updated_at_str = scene.get('updated_at')
+                if updated_at_str:
+                    try:
+                        normalized = updated_at_str.replace('Z', '+00:00')
+                        dt = datetime.fromisoformat(normalized)
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        if dt.timestamp() <= sync_timestamps[scene_id_int]:
+                            continue
+                    except (ValueError, AttributeError):
+                        pass
 
             # Scene not in sync_timestamps - try matcher
             plex_item = None

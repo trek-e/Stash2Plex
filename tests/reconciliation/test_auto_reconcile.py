@@ -76,7 +76,8 @@ def test_auto_reconcile_startup_trigger():
     mock_config.reconcile_scope = "24h"
 
     mock_scheduler = MagicMock()
-    # claim_if_due(is_startup=True) wins the slot → startup run proceeds
+    mock_scheduler.load_state.return_value.last_run_time = 0.0
+    # claim_if_due(is_startup=True) wins the slot on first boot → startup run proceeds
     mock_scheduler.claim_if_due.side_effect = lambda interval, is_startup=False: is_startup
 
     mock_result = _make_result(
@@ -189,8 +190,8 @@ def test_auto_reconcile_exception_handling(capfd):
     mock_config.reconcile_scope = "24h"
 
     mock_scheduler = MagicMock()
-    # Startup claim succeeds → engine is called → engine raises
-    mock_scheduler.claim_if_due.side_effect = lambda interval, is_startup=False: is_startup
+    # Claim succeeds → engine is called → engine raises
+    mock_scheduler.claim_if_due.return_value = True
 
     mock_engine = MagicMock()
     mock_engine.run.side_effect = Exception("Engine failed")

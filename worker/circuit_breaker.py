@@ -219,7 +219,7 @@ class CircuitBreaker:
         In CLOSED state: resets failure count.
         In HALF_OPEN state: increments success count, closes if threshold reached.
         """
-        if self._state == CircuitState.HALF_OPEN:
+        if self.state == CircuitState.HALF_OPEN:
             self._success_count += 1
             if self._success_count >= self._success_threshold:
                 self._close()
@@ -238,7 +238,7 @@ class CircuitBreaker:
         In CLOSED state: increments failure count, opens if threshold reached.
         In HALF_OPEN state: immediately reopens the circuit.
         """
-        if self._state == CircuitState.HALF_OPEN:
+        if self.state == CircuitState.HALF_OPEN:
             # HALF_OPEN failure -> reopen immediately
             self._open()
         else:

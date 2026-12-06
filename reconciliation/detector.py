@@ -1,6 +1,6 @@
 """Gap detection engine for identifying metadata discrepancies between Stash and Plex."""
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from validation.quality import has_meaningful_metadata
@@ -9,15 +9,16 @@ from validation.quality import has_meaningful_metadata
 def _plex_has_meaningful_metadata_for_gap_check(data: dict[str, Any]) -> bool:
     """Plex-side metadata sufficiency for missing-metadata detection.
 
-    Intentionally stricter than the generic quality gate:
-    - studio / performers / tags / details count as meaningful
-    - date alone does NOT count (year-only items looked "empty" in UI)
+    Matches has_meaningful_metadata() by including date / originallyAvailableAt
+    so date-only scenes are not endlessly re-flagged.
     """
     return any([
         data.get('studio'),
         data.get('performers'),
         data.get('tags'),
         data.get('details'),
+        data.get('date'),
+        data.get('originallyAvailableAt'),
     ])
 
 
@@ -156,6 +157,8 @@ class GapDetector:
             try:
                 updated_at_str_normalized = updated_at_str.replace('Z', '+00:00')
                 updated_at = datetime.fromisoformat(updated_at_str_normalized)
+                if updated_at.tzinfo is None:
+                    updated_at = updated_at.replace(tzinfo=timezone.utc)
                 updated_at_epoch = updated_at.timestamp()
             except (ValueError, AttributeError):
                 # Skip if can't parse datetime

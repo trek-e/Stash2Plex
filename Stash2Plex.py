@@ -234,19 +234,19 @@ class DirectStashInterface:
         if isinstance(session_cookie, dict) and session_cookie.get('Value'):
             name = session_cookie.get('Name', 'session')
             self._headers['Cookie'] = f"{name}={session_cookie['Value']}"
-        api_key = server_conn.get('ApiKey', '')
+        api_key = server_conn.get('ApiKey') or server_conn.get('apiKey') or ''
         if api_key:
             self._headers['ApiKey'] = api_key
 
-    def _gql(self, query: str, variables: dict = None) -> dict:
+    def _gql(self, query: str, variables: dict = None, timeout: int = 10) -> dict:
         import urllib.request
         payload = json.dumps({'query': query, 'variables': variables or {}}).encode()
         req = urllib.request.Request(self._url, data=payload, headers=self._headers)
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read())
         if 'errors' in data:
             raise RuntimeError(data['errors'])
-        return data.get('data', {})
+        return data.get('data') or {}
 
     def call_GQL(self, query: str, variables: dict = None) -> dict:
         return self._gql(query, variables)
@@ -291,14 +291,17 @@ class DirectStashInterface:
                 }}
             }}
         """
-        per_page = 1000
-        page = 1
+        per_page = (filter or {}).get('per_page', 1000)
+        page = (filter or {}).get('page', 1)
         all_scenes = []
         while True:
-            variables = {'filter': {'per_page': per_page, 'page': page}}
+            find_filter = dict(filter) if filter else {}
+            find_filter['per_page'] = per_page
+            find_filter['page'] = page
+            variables = {'filter': find_filter}
             if f:
                 variables['scene_filter'] = f
-            data = self._gql(query, variables)
+            data = self._gql(query, variables, timeout=30)
             result = data.get('findScenes', {})
             scenes = result.get('scenes', [])
             all_scenes.extend(scenes)
@@ -361,14 +364,14 @@ def fetch_plugin_settings_direct(server_conn: dict) -> dict:
     if isinstance(session_cookie, dict) and session_cookie.get('Value'):
         name = session_cookie.get('Name', 'session')
         req.add_header('Cookie', f"{name}={session_cookie['Value']}")
-    api_key = server_conn.get('ApiKey', '')
+    api_key = server_conn.get('ApiKey') or server_conn.get('apiKey') or ''
     if api_key:
         req.add_header('ApiKey', api_key)
 
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read())
-        plugins = data.get('data', {}).get('configuration', {}).get('plugins', {})
+        plugins = (data.get('data') or {}).get('configuration', {}).get('plugins', {})
         return plugins.get('Stash2Plex', {})
     except Exception as e:
         log_warn(f" Direct config fetch failed for {url}: {e}")
@@ -1214,27 +1217,28 @@ def maybe_auto_reconcile():
 
         from reconciliation.runner import ReconciliationRunner
 
-        # Check startup trigger first (AUTO-02).
-        # claim_if_due() acquires LOCK_EX, re-reads last_run_time, and writes the
-        # claim timestamp before returning True — so concurrent callers that race
-        # here see the updated timestamp and return False, preventing N parallel scans.
-        if scheduler.claim_if_due('never', is_startup=True):
-            log_info("Auto-reconciliation: startup trigger (recent scenes)")
-            ReconciliationRunner(stash_interface, config, data_dir, queue_manager).run(
-                scope="recent", is_startup=True
-            )
-            return
+        # Check interval trigger first (AUTO-01) when configured so the 1-hour
+        # startup check never shadows configured interval/scope.
+        if config.reconcile_interval != 'never':
+            if scheduler.claim_if_due(config.reconcile_interval, is_startup=False):
+                # Map config scope to engine scope (AUTO-03)
+                scope_map = {'all': 'all', '24h': 'recent', '7days': 'recent_7days'}
+                engine_scope = scope_map.get(config.reconcile_scope, 'recent')
+                log_info(f"Auto-reconciliation: interval trigger ({config.reconcile_interval}, scope: {config.reconcile_scope})")
+                ReconciliationRunner(stash_interface, config, data_dir, queue_manager).run(
+                    scope=engine_scope, is_startup=False
+                )
+                return
 
-        # Check interval trigger (AUTO-01)
-        if scheduler.claim_if_due(config.reconcile_interval, is_startup=False):
-            # Map config scope to engine scope (AUTO-03)
-            scope_map = {'all': 'all', '24h': 'recent', '7days': 'recent_7days'}
-            engine_scope = scope_map.get(config.reconcile_scope, 'recent')
-            log_info(f"Auto-reconciliation: interval trigger ({config.reconcile_interval}, scope: {config.reconcile_scope})")
-            ReconciliationRunner(stash_interface, config, data_dir, queue_manager).run(
-                scope=engine_scope, is_startup=False
-            )
-            return
+        # Startup trigger fallback (AUTO-02): only when interval is 'never'
+        # or on first boot when last_run_time == 0.0.
+        if config.reconcile_interval == 'never' or scheduler.load_state().last_run_time == 0.0:
+            if scheduler.claim_if_due('never', is_startup=True):
+                log_info("Auto-reconciliation: startup trigger (recent scenes)")
+                ReconciliationRunner(stash_interface, config, data_dir, queue_manager).run(
+                    scope="recent", is_startup=True
+                )
+                return
 
     except Exception as e:
         log_warn(f"Auto-reconciliation check failed: {e}")
@@ -1717,7 +1721,7 @@ def _fetch_scenes_for_sync(mode: str, stash) -> list:
         return stash.find_scenes(fragment=_BATCH_FRAGMENT) or []
 
     import datetime
-    yesterday = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    yesterday = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     log_info(f"Fetching scenes updated since {yesterday}...")
     return stash.find_scenes(
         f={"updated_at": {"value": yesterday, "modifier": "GREATER_THAN"}},

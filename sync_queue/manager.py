@@ -17,6 +17,7 @@ from sync_queue.operations import (
     fail_job,
     get_pending,
     get_queued_scene_ids,
+    get_queued_scene_statuses,
     get_stats,
     nack_job,
     resume_orphaned_items,
@@ -134,15 +135,16 @@ class QueueManager:
             return EnqueueResult(enqueued=False, job=None, reason="already_pending")
 
         # Tier 2: SQLite cross-session check (catches scenes enqueued before
-        # this process started, including recently-completed rows)
-        pending_only = get_queued_scene_ids(self.queue_path, completed_window=0)
+        # this process started, including recently-completed rows) in a single pass
+        window = 604800.0 if dedup_recently_completed else 0.0
+        pending_only, recently_completed = get_queued_scene_statuses(
+            self.queue_path, completed_window=window
+        )
         if scene_id in pending_only:
             return EnqueueResult(enqueued=False, job=None, reason="already_pending")
 
-        if dedup_recently_completed:
-            recently_completed = get_queued_scene_ids(self.queue_path, completed_window=604800.0)
-            if scene_id in recently_completed:
-                return EnqueueResult(enqueued=False, job=None, reason="recently_completed")
+        if dedup_recently_completed and scene_id in recently_completed:
+            return EnqueueResult(enqueued=False, job=None, reason="recently_completed")
 
         job = {
             'job_id': next(_job_counter),

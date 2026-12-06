@@ -66,7 +66,7 @@ def process_queue(data_dir, config):
     # Import here to allow script to show help without dependencies
     from plex.device_identity import configure_plex_device_identity
     from sync_queue.manager import QueueManager
-    from sync_queue.operations import get_stats, get_pending, ack_job, fail_job
+    from sync_queue.operations import get_stats
     from worker.processor import SyncWorker
     from validation.config import Stash2PlexConfig
 
@@ -92,13 +92,12 @@ def process_queue(data_dir, config):
 
     # Create worker
     queue_manager = QueueManager(data_dir)
-    queue = queue_manager.get_queue()
 
     from sync_queue.dlq import DeadLetterQueue
     dlq = DeadLetterQueue(data_dir)
 
     worker = SyncWorker(
-        queue=queue,
+        queue_manager=queue_manager,
         dlq=dlq,
         config=validated_config,
         data_dir=data_dir,
@@ -111,7 +110,7 @@ def process_queue(data_dir, config):
     logger.info("Starting queue processing...")
 
     while True:
-        job = get_pending(queue, timeout=1)
+        job = queue_manager.get_pending(timeout=1)
         if job is None:
             break
 
@@ -120,17 +119,17 @@ def process_queue(data_dir, config):
 
         try:
             worker._process_job(job)
-            ack_job(queue, job)
+            queue_manager.ack(job)
             processed += 1
             logger.info(f"✓ Scene {scene_id} synced successfully")
         except Exception as e:
             failed += 1
             logger.error(f"✗ Scene {scene_id} failed: {e}")
-            # Let the worker handle retry logic
+            queue_manager.fail(job)
             try:
-                worker._handle_failure(job, e)
+                dlq.add(job, e, job.get('retry_count', 0))
             except Exception:
-                fail_job(queue, job)
+                pass
 
     logger.info(f"Queue processing complete. Processed: {processed}, Failed: {failed}")
 

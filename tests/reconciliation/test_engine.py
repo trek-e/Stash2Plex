@@ -377,10 +377,10 @@ def test_run_detection_only_without_queue(mock_stash, mock_config, tmp_data_dir,
 
 
 def test_lighter_pre_check_uses_sync_timestamps_first(mock_stash, mock_config, tmp_data_dir, sample_scenes, mock_plex_client):
-    """Test that lighter pre-check marks synced scenes as matched AND still checks Plex metadata."""
+    """Test that lighter pre-check marks synced scenes as matched and skips matcher when up-to-date."""
     mock_stash.find_scenes.return_value = [sample_scenes[0]]
 
-    # Scene has sync timestamp
+    # Scene has sync timestamp newer than updated_at
     from sync_queue.operations import save_sync_timestamp
     recent_timestamp = datetime.now().timestamp()
     save_sync_timestamp(tmp_data_dir, 1, recent_timestamp)
@@ -393,10 +393,9 @@ def test_lighter_pre_check_uses_sync_timestamps_first(mock_stash, mock_config, t
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
         result = engine.run(scope="all")
 
-        # Matcher IS called even for synced scenes (to get Plex metadata for
-        # empty-metadata detection — a scene may have been synced before
-        # metadata was available, e.g. before Auto Tag ran)
-        mock_matcher.assert_called()
+        # Matcher is NOT called for up-to-date synced scenes (H3)
+        mock_matcher.assert_not_called()
+        assert result.total_gaps == 0
 
 
 def test_job_data_builder_extracts_all_fields(mock_stash, mock_config, tmp_data_dir, sample_scenes, mock_queue_manager):

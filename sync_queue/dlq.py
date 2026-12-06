@@ -6,9 +6,11 @@ beyond retry limits or encounter permanent errors, they're moved to the DLQ
 with full error context preserved.
 """
 
+import os
 import sqlite3
 import pickle
 import traceback
+from contextlib import contextmanager
 from typing import Optional
 
 from shared.log import create_logger
@@ -25,39 +27,42 @@ class DeadLetterQueue:
         Args:
             data_dir: Directory for DLQ database (same as main queue)
         """
-        import os
         self.db_path = os.path.join(data_dir, 'dlq.db')
         self._setup_schema()
 
     def _setup_schema(self):
         """Create dead_letters table and indexes if not exists"""
-        conn = sqlite3.connect(self.db_path)
+        with self._get_connection() as conn:
+            # Create table
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS dead_letters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id INTEGER,
+                    scene_id INTEGER,
+                    job_data BLOB,
+                    error_type TEXT,
+                    error_message TEXT,
+                    stack_trace TEXT,
+                    retry_count INTEGER,
+                    failed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
 
-        # Create table
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS dead_letters (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_id INTEGER,
-                scene_id INTEGER,
-                job_data BLOB,
-                error_type TEXT,
-                error_message TEXT,
-                stack_trace TEXT,
-                retry_count INTEGER,
-                failed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
+            # Create indexes for efficient querying
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_failed_at ON dead_letters(failed_at)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_scene_id ON dead_letters(scene_id)')
 
-        # Create indexes for efficient querying
-        conn.execute('CREATE INDEX IF NOT EXISTS idx_failed_at ON dead_letters(failed_at)')
-        conn.execute('CREATE INDEX IF NOT EXISTS idx_scene_id ON dead_letters(scene_id)')
+            conn.commit()
 
-        conn.commit()
-        conn.close()
-
+    @contextmanager
     def _get_connection(self):
-        """Get SQLite connection (context manager pattern)"""
-        return sqlite3.connect(self.db_path)
+        """Get SQLite connection (context manager that always closes)."""
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            yield conn
+        finally:
+            conn.close()
 
     def add(self, job: dict, error: Exception, retry_count: int):
         """
@@ -145,6 +150,21 @@ class DeadLetterQueue:
             count = cursor.fetchone()[0]
 
         return count
+
+    def delete_by_id(self, dlq_id: int) -> bool:
+        """
+        Delete a single DLQ entry by ID.
+
+        Args:
+            dlq_id: Dead letter queue entry ID
+
+        Returns:
+            True if a row was deleted, False otherwise
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute('DELETE FROM dead_letters WHERE id = ?', (dlq_id,))
+            conn.commit()
+            return cursor.rowcount > 0
 
     def delete_older_than(self, days: int = 30):
         """

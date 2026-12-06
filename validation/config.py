@@ -261,8 +261,12 @@ class Stash2PlexConfig(BaseModel):
     def validate_reconcile_interval(cls, v):
         """Validate reconcile_interval is one of: never, hourly, daily, weekly."""
         valid = ('never', 'hourly', 'daily', 'weekly')
-        if isinstance(v, str) and v.lower() in valid:
-            return v.lower()
+        if v is None or (isinstance(v, str) and v.strip() == ''):
+            return 'never'
+        if isinstance(v, str):
+            normalized = v.strip().lower()
+            if normalized in valid:
+                return normalized
         raise ValueError(f"reconcile_interval must be one of {valid}, got: {v}")
 
     @field_validator('reconcile_scope', mode='before')
@@ -270,8 +274,12 @@ class Stash2PlexConfig(BaseModel):
     def validate_reconcile_scope(cls, v):
         """Validate reconcile_scope is one of: all, 24h, 7days."""
         valid = ('all', '24h', '7days')
-        if isinstance(v, str) and v.lower() in valid:
-            return v.lower()
+        if v is None or (isinstance(v, str) and v.strip() == ''):
+            return '24h'
+        if isinstance(v, str):
+            normalized = v.strip().lower()
+            if normalized in valid:
+                return normalized
         raise ValueError(f"reconcile_scope must be one of {valid}, got: {v}")
 
     @field_validator(
@@ -284,12 +292,14 @@ class Stash2PlexConfig(BaseModel):
         mode='before'
     )
     @classmethod
-    def validate_booleans(cls, v):
+    def validate_booleans(cls, v, info):
         """Ensure boolean fields are actual booleans, not truthy strings."""
+        if v is None or (isinstance(v, str) and v.strip() == ''):
+            return cls.model_fields[info.field_name].default
         if isinstance(v, bool):
             return v
         if isinstance(v, str):
-            lower = v.lower()
+            lower = v.strip().lower()
             if lower in ('true', '1', 'yes'):
                 return True
             if lower in ('false', '0', 'no'):
