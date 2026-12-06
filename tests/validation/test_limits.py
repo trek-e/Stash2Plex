@@ -96,10 +96,10 @@ class TestFieldLimitValues:
         from validation.limits import MAX_PERFORMERS
         assert MAX_PERFORMERS == 50
 
-    def test_tags_limit_is_50(self):
-        """Tags limit is 50."""
+    def test_tags_limit_is_100(self):
+        """Tags limit is 100."""
         from validation.limits import MAX_TAGS
-        assert MAX_TAGS == 50
+        assert MAX_TAGS == 100
 
     def test_collections_limit_is_20(self):
         """Collections limit is 20."""

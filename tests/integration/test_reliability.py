@@ -269,28 +269,26 @@ class TestFieldLimits:
         assert len(first_edit['summary.value']) <= MAX_SUMMARY_LENGTH
 
     def test_combined_performers_truncated(self, limits_worker, capsys):
-        """Combined existing + new performers are truncated at max."""
-        mock_actor = MagicMock()
-        mock_actor.tag = "Existing Actor"
-
+        """Performers exceeding MAX_PERFORMERS are truncated at max (with stale actors removed)."""
         mock_plex_item = MagicMock()
         mock_plex_item.studio = ""
         mock_plex_item.title = "Test"
         mock_plex_item.summary = ""
-        # Start with many existing actors
         mock_plex_item.actors = [MagicMock(tag=f"Existing {i}") for i in range(MAX_PERFORMERS - 5)]
         mock_plex_item.genres = []
         mock_plex_item.collections = []
 
-        # Add more performers that would exceed the limit when combined
-        performers = [f"New Performer {i}" for i in range(20)]
+        # Provide more performers than MAX_PERFORMERS
+        performers = [f"New Performer {i}" for i in range(MAX_PERFORMERS + 10)]
         data = {'path': '/test.mp4', 'performers': performers}
 
         limits_worker._update_metadata(mock_plex_item, data)
 
         captured = capsys.readouterr()
-        # Should warn about truncating combined list
         assert "Truncating" in captured.err
+        edit_kwargs = mock_plex_item.edit.call_args[1]
+        actor_keys = [k for k in edit_kwargs if k.startswith('actor[') and k.endswith('].tag.tag')]
+        assert len(actor_keys) == MAX_PERFORMERS
 
 
 class TestEmojiHandling:

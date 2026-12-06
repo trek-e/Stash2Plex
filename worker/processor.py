@@ -384,9 +384,36 @@ class SyncWorker:
             breakdown = ", ".join(f"{count} {err_type}" for err_type, count in dlq_summary.items())
             log_warn(f"DLQ contains {total} items: {breakdown}")
 
+    def close(self) -> None:
+        """Close caches and Plex client session to release resources."""
+        if self._library_cache is not None:
+            try:
+                self._library_cache.close()
+            except Exception as e:
+                log_debug(f"Error closing library cache: {e}")
+            finally:
+                self._library_cache = None
+
+        if self._match_cache is not None:
+            try:
+                self._match_cache.close()
+            except Exception as e:
+                log_debug(f"Error closing match cache: {e}")
+            finally:
+                self._match_cache = None
+
+        if self._plex_client is not None:
+            try:
+                self._plex_client.close()
+            except Exception as e:
+                log_debug(f"Error closing Plex client: {e}")
+            finally:
+                self._plex_client = None
+
     def stop(self):
         """Stop the background worker thread and release the exclusion lock."""
         if not self.running:
+            self.close()
             self._release_lock()
             return
 
@@ -399,6 +426,7 @@ class SyncWorker:
             if self.thread.is_alive():
                 log_warn("Worker thread did not stop within 10s — current job may be reprocessed")
 
+        self.close()
         self._release_lock()
         log_trace("Worker stopped")
 
@@ -979,6 +1007,7 @@ class SyncWorker:
             # how the loop exited, so a not-ready job is never stranded.
             for held in deferred_items:
                 self.queue_manager.nack(held)
+            self.close()
 
         elapsed = time.time() - start_time
         if progress_callback:
@@ -1090,10 +1119,9 @@ class SyncWorker:
         """
         if self._library_cache is None and self.data_dir is not None:
             from plex.cache import PlexCache, MatchCache
-            cache_dir = os.path.join(self.data_dir, 'cache')
-            self._library_cache = PlexCache(cache_dir)
-            self._match_cache = MatchCache(cache_dir)
-            log_debug(f"Initialized caches at {cache_dir}")
+            self._library_cache = PlexCache(self.data_dir)
+            self._match_cache = MatchCache(self.data_dir)
+            log_debug(f"Initialized caches at {self.data_dir}")
         return self._library_cache, self._match_cache
 
     def _log_cache_stats(self):
@@ -1132,6 +1160,7 @@ class SyncWorker:
                 studio { name }
                 performers { name }
                 tags { name }
+                paths { screenshot }
             }
         }
         """
@@ -1168,6 +1197,8 @@ class SyncWorker:
         studio = scene.get('studio') or {}
         performers = [p.get('name') for p in (scene.get('performers') or []) if isinstance(p, dict) and p.get('name')]
         tags = [t.get('name') for t in (scene.get('tags') or []) if isinstance(t, dict) and t.get('name')]
+        paths = scene.get('paths') or {}
+        screenshot = paths.get('screenshot') if isinstance(paths, dict) else None
 
         hydrated = {
             'path': path,
@@ -1179,6 +1210,9 @@ class SyncWorker:
             'performers': performers,
             'tags': tags,
         }
+        if screenshot:
+            hydrated['poster_url'] = screenshot
+            hydrated['background_url'] = screenshot
         return hydrated
 
     def _process_job(self, job: dict) -> Optional[str]:
@@ -1272,13 +1306,20 @@ class SyncWorker:
             configured_libs = self.config.plex_libraries  # parsed comma-separated list
             if configured_libs:
                 # Search only the configured libraries
+                from plexapi.exceptions import NotFound as PlexApiNotFound
                 sections = []
                 not_found = []
                 for lib_name in configured_libs:
                     try:
                         sections.append(client.server.library.section(lib_name))
-                    except Exception:
+                    except PlexApiNotFound:
                         not_found.append(lib_name)
+                    except Exception as e:
+                        resp = getattr(e, 'response', None)
+                        if resp is not None and getattr(resp, 'status_code', None) == 404:
+                            not_found.append(lib_name)
+                        else:
+                            raise
                 if not_found:
                     log_warn(f"Libraries not found in Plex: {not_found}")
                 if not sections:
@@ -1405,7 +1446,7 @@ class SyncWorker:
 
             return confidence
 
-        except (PlexTemporaryError, PlexPermanentError, PlexNotFound):
+        except (PlexTemporaryError, PlexPermanentError, PlexNotFound, PermanentError):
             raise
         except Exception as e:
             raise translate_plex_exception(e)
@@ -1565,18 +1606,43 @@ class SyncWorker:
             _needs_reload |= self._sync_performers(plex_item, data, result, _dbg, _pending_verifications)
 
         if getattr(self.config, 'sync_poster', True) and data.get('poster_url'):
-            self._upload_image(
-                plex_item, data['poster_url'], plex_item.uploadPoster, 'poster', result, _dbg)
+            has_poster = isinstance(getattr(plex_item, 'thumb', None), str) and bool(plex_item.thumb)
+            if self.config.preserve_plex_edits and has_poster:
+                log_trace("Preserving existing Plex poster (preserve_plex_edits=True)")
+            else:
+                self._upload_image(
+                    plex_item, data['poster_url'], plex_item.uploadPoster, 'poster', result, _dbg)
 
         if getattr(self.config, 'sync_background', True) and data.get('background_url'):
-            self._upload_image(
-                plex_item, data['background_url'], plex_item.uploadArt, 'background', result, _dbg)
+            has_art = isinstance(getattr(plex_item, 'art', None), str) and bool(plex_item.art)
+            if self.config.preserve_plex_edits and has_art:
+                log_trace("Preserving existing Plex background (preserve_plex_edits=True)")
+            else:
+                self._upload_image(
+                    plex_item, data['background_url'], plex_item.uploadArt, 'background', result, _dbg)
 
         if getattr(self.config, 'sync_tags', True) and 'tags' in data:
             _needs_reload |= self._sync_tags(plex_item, data, result, _dbg, _pending_verifications)
 
         if getattr(self.config, 'sync_collection', True) and 'studio' in data:
             _needs_reload |= self._sync_collection(plex_item, data, result)
+
+        if 'rating100' in data and data['rating100'] is not None and getattr(self.config, 'sync_master', True):
+            plex_rating = round(data['rating100'] / 10.0, 1)
+            current_rating = getattr(plex_item, 'userRating', None)
+            has_existing_rating = isinstance(current_rating, (int, float)) and current_rating != 0
+            if self.config.preserve_plex_edits and has_existing_rating:
+                log_trace(f"Preserving existing Plex rating {current_rating} (preserve_plex_edits=True)")
+            elif isinstance(current_rating, (int, float)) and current_rating == plex_rating:
+                log_trace(f"Plex rating already {plex_rating}, skipping")
+            else:
+                try:
+                    plex_item.rate(plex_rating)
+                    log_debug(f"Set Plex rating to {plex_rating} (from rating100={data['rating100']})")
+                    result.add_success('rating')
+                except Exception as e:
+                    log_warn(f"Failed to sync rating: {e}")
+                    result.add_warning('rating', e)
 
         # Single deferred reload after all edits (reduces HTTP roundtrips from up to 6 to 1)
         if _needs_reload:
@@ -1585,7 +1651,7 @@ class SyncWorker:
                 if edits:
                     validation_issues = self._validate_edit_result(plex_item, edits)
                     if validation_issues:
-                        log_debug(f"Edit validation issues (may be expected): {validation_issues}")
+                        log_warn(f"Edit validation issues after reload: {validation_issues}")
                 # Confirm batched actor/genre writes actually took before claiming
                 # success — Plex can accept the edit and silently drop it on refresh.
                 for pending in _pending_verifications:
@@ -1642,7 +1708,7 @@ class SyncWorker:
         if getattr(self.config, 'sync_studio', True) and 'studio' in data:
             studio_value = data.get('studio')
             if studio_value is None or studio_value == '':
-                if plex_item.studio:
+                if not self.config.preserve_plex_edits and plex_item.studio:
                     edits['studio.value'] = ''
                     log_debug("Clearing studio (Stash value is empty)")
             else:
@@ -1657,7 +1723,7 @@ class SyncWorker:
             if has_summary_key:
                 summary_value = data.get('details') or data.get('summary')
                 if summary_value is None or summary_value == '':
-                    if plex_item.summary:
+                    if not self.config.preserve_plex_edits and plex_item.summary:
                         edits['summary.value'] = ''
                         log_debug("Clearing summary (Stash value is empty)")
                 else:
@@ -1670,7 +1736,7 @@ class SyncWorker:
         if getattr(self.config, 'sync_tagline', True) and 'tagline' in data:
             tagline_value = data.get('tagline')
             if tagline_value is None or tagline_value == '':
-                if getattr(plex_item, 'tagline', None):
+                if not self.config.preserve_plex_edits and getattr(plex_item, 'tagline', None):
                     edits['tagline.value'] = ''
                     log_debug("Clearing tagline (Stash value is empty)")
             else:
@@ -1683,7 +1749,7 @@ class SyncWorker:
         if getattr(self.config, 'sync_date', True) and 'date' in data:
             date_value = data.get('date')
             if date_value is None or date_value == '':
-                if getattr(plex_item, 'originallyAvailableAt', None):
+                if not self.config.preserve_plex_edits and getattr(plex_item, 'originallyAvailableAt', None):
                     edits['originallyAvailableAt.value'] = ''
                     log_debug("Clearing date (Stash value is empty)")
             else:
@@ -1692,6 +1758,12 @@ class SyncWorker:
                     current_date_str = current_date.strftime('%Y-%m-%d') if current_date else ''
                     if current_date_str != (date_value or ''):
                         edits['originallyAvailableAt.value'] = date_value
+
+        # Lock every core field we edited so Plex does not overwrite or clear it
+        # on a subsequent metadata refresh/agent pass.
+        for key in list(edits):
+            if key.endswith('.value'):
+                edits[f"{key[:-len('.value')]}.locked"] = 1
 
         return edits
 
@@ -1709,10 +1781,24 @@ class SyncWorker:
         from validation.limits import MAX_PERFORMER_NAME_LENGTH, MAX_PERFORMERS
         from validation.sanitizers import sanitize_for_plex
 
+        current_actors_raw = getattr(plex_item, 'actors', None)
+        current_actors = (
+            [actor.tag for actor in current_actors_raw]
+            if isinstance(current_actors_raw, (list, tuple))
+            else []
+        )
+
+        if self.config.preserve_plex_edits and current_actors:
+            log_trace("Preserving existing Plex performers (preserve_plex_edits=True)")
+            return False
+
         performers = data.get('performers')
         if performers is None or performers == []:
             try:
-                plex_item.edit(**{'actor.locked': 1})
+                clear_edits = {'actor.locked': 1}
+                if current_actors:
+                    clear_edits['actor[].tag.tag-'] = ','.join(current_actors)
+                plex_item.edit(**clear_edits)
                 log_debug("Clearing performers (Stash value is empty)")
                 result.add_success('performers')
                 return True
@@ -1730,25 +1816,27 @@ class SyncWorker:
                 log_warn(f"Truncating performers list from {len(sanitized)} to {MAX_PERFORMERS}")
                 sanitized = sanitized[:MAX_PERFORMERS]
 
-            current_actors = [actor.tag for actor in getattr(plex_item, 'actors', [])]
+            removed = [a for a in current_actors if a not in sanitized] if not self.config.preserve_plex_edits else []
             new_performers = [p for p in sanitized if p not in current_actors]
 
             if _dbg:
-                log_info(f"[DEBUG] Performers: current={current_actors}, new={new_performers}")
+                log_info(f"[DEBUG] Performers: current={current_actors}, new={new_performers}, removed={removed}")
 
-            if new_performers:
-                all_actors = current_actors + new_performers
-                if len(all_actors) > MAX_PERFORMERS:
-                    log_warn(f"Truncating combined actors list from {len(all_actors)} to {MAX_PERFORMERS}")
-                    all_actors = all_actors[:MAX_PERFORMERS]
-                actor_edits = {f'actor[{i}].tag.tag': name for i, name in enumerate(all_actors)}
+            if new_performers or removed:
+                actor_edits = {f'actor[{i}].tag.tag': name for i, name in enumerate(sanitized)}
+                if removed:
+                    actor_edits['actor[].tag.tag-'] = ','.join(removed)
                 actor_edits['actor.locked'] = 1
                 plex_item.edit(**actor_edits)
-                log_trace(f"Wrote {len(new_performers)} performers, pending verification: {new_performers}")
-                pending_verifications.append({
-                    'field': 'performers', 'attr': 'actors', 'expected': new_performers,
-                    'success_log': f"Added {len(new_performers)} performers: {new_performers}",
-                })
+                if new_performers:
+                    log_trace(f"Wrote {len(new_performers)} performers, pending verification: {new_performers}")
+                    pending_verifications.append({
+                        'field': 'performers', 'attr': 'actors', 'expected': new_performers,
+                        'success_log': f"Added {len(new_performers)} performers: {new_performers}",
+                    })
+                else:
+                    log_debug(f"Removed {len(removed)} stale performers: {removed}")
+                    result.add_success('performers')
                 return True
             else:
                 log_trace(f"Performers already in Plex: {sanitized}")
@@ -1808,12 +1896,26 @@ class SyncWorker:
         from validation.limits import MAX_TAG_NAME_LENGTH, MAX_TAGS
         from validation.sanitizers import sanitize_for_plex
 
+        current_genres_raw = getattr(plex_item, 'genres', None)
+        current_genres = (
+            [g.tag for g in current_genres_raw]
+            if isinstance(current_genres_raw, (list, tuple))
+            else []
+        )
+
+        if self.config.preserve_plex_edits and current_genres:
+            log_trace("Preserving existing Plex tags (preserve_plex_edits=True)")
+            return False
+
         max_tags = getattr(self.config, 'max_tags', MAX_TAGS)
         tags = data.get('tags')
 
         if tags is None or tags == []:
             try:
-                plex_item.edit(**{'genre.locked': 1})
+                clear_edits = {'genre.locked': 1}
+                if current_genres:
+                    clear_edits['genre[].tag.tag-'] = ','.join(current_genres)
+                plex_item.edit(**clear_edits)
                 log_debug("Clearing tags (Stash value is empty)")
                 result.add_success('tags')
                 return True
@@ -1831,24 +1933,26 @@ class SyncWorker:
                 log_warn(f"Truncating tags list from {len(sanitized)} to {max_tags}")
                 sanitized = sanitized[:max_tags]
 
-            current_genres = [g.tag for g in getattr(plex_item, 'genres', [])]
             if _dbg:
                 log_info(f"[DEBUG] Tags: current={current_genres}, new_from_stash={sanitized}")
+            removed = [g for g in current_genres if g not in sanitized] if not self.config.preserve_plex_edits else []
             new_tags = [t for t in sanitized if t not in current_genres]
 
-            if new_tags:
-                all_genres = current_genres + new_tags
-                if len(all_genres) > max_tags:
-                    log_warn(f"Truncating combined tags list from {len(all_genres)} to {max_tags}")
-                    all_genres = all_genres[:max_tags]
-                genre_edits = {f'genre[{i}].tag.tag': name for i, name in enumerate(all_genres)}
+            if new_tags or removed:
+                genre_edits = {f'genre[{i}].tag.tag': name for i, name in enumerate(sanitized)}
+                if removed:
+                    genre_edits['genre[].tag.tag-'] = ','.join(removed)
                 genre_edits['genre.locked'] = 1
                 plex_item.edit(**genre_edits)
-                log_trace(f"Wrote {len(new_tags)} tags, pending verification: {new_tags}")
-                pending_verifications.append({
-                    'field': 'tags', 'attr': 'genres', 'expected': new_tags,
-                    'success_log': f"Added {len(new_tags)} tags as genres: {new_tags}",
-                })
+                if new_tags:
+                    log_trace(f"Wrote {len(new_tags)} tags, pending verification: {new_tags}")
+                    pending_verifications.append({
+                        'field': 'tags', 'attr': 'genres', 'expected': new_tags,
+                        'success_log': f"Added {len(new_tags)} tags as genres: {new_tags}",
+                    })
+                else:
+                    log_debug(f"Removed {len(removed)} stale tags: {removed}")
+                    result.add_success('tags')
                 return True
             else:
                 log_trace(f"Tags already in Plex: {sanitized}")
@@ -1866,10 +1970,24 @@ class SyncWorker:
         field (mirrors _sync_performers/_sync_tags "key present but empty =
         clear" contract). Called only when 'studio' is present in data.
         """
+        current_collections_raw = getattr(plex_item, 'collections', None)
+        current_collections = (
+            [c.tag for c in current_collections_raw]
+            if isinstance(current_collections_raw, (list, tuple))
+            else []
+        )
+
+        if self.config.preserve_plex_edits and current_collections:
+            log_trace("Preserving existing Plex collection (preserve_plex_edits=True)")
+            return False
+
         studio = data.get('studio')
         if not studio:
             try:
-                plex_item.edit(**{'collection.locked': 1})
+                clear_edits = {'collection.locked': 1}
+                if current_collections:
+                    clear_edits['collection[].tag.tag-'] = ','.join(current_collections)
+                plex_item.edit(**clear_edits)
                 log_debug("Clearing collection (Stash studio is empty)")
                 result.add_success('collection')
                 return True
@@ -1879,10 +1997,13 @@ class SyncWorker:
                 return False
 
         try:
-            current_collections = [c.tag for c in getattr(plex_item, 'collections', [])]
-            if studio not in current_collections:
-                all_collections = current_collections + [studio]
-                coll_edits = {f'collection[{i}].tag.tag': name for i, name in enumerate(all_collections)}
+            desired = [studio]
+            removed = [c for c in current_collections if c not in desired] if not self.config.preserve_plex_edits else []
+            if studio not in current_collections or removed:
+                coll_edits = {f'collection[{i}].tag.tag': name for i, name in enumerate(desired)}
+                if removed:
+                    coll_edits['collection[].tag.tag-'] = ','.join(removed)
+                coll_edits['collection.locked'] = 1
                 plex_item.edit(**coll_edits)
                 log_debug(f"Added to collection: {studio}")
                 result.add_success('collection')

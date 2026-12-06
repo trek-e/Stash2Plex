@@ -9,9 +9,12 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Optional
+
+from shared.file_lock import lock_exclusive, unlock
 
 try:
     from sync_queue.process_guard import ProcessGuard as ProcessGuard
@@ -67,24 +70,45 @@ class QueueDrainTrigger:
 
         cooldown = self._cooldown_secs()
         marker = os.path.join(self.data_dir, 'hook_autodrain.last')
-        now = time.time()
-        last = self._read_last_trigger(marker)
-        if now - last < cooldown:
-            return QueueDrainTriggerResult(False, reason='cooldown')
+        lock_path = os.path.join(self.data_dir, 'hook_autodrain.lock')
+        os.makedirs(self.data_dir, exist_ok=True)
 
-        # Check process concurrency cap before spawning.
-        # If already at the cap, skip — the existing drainer(s) will handle the queue.
-        try:
-            if ProcessGuard is not None:
-                guard = ProcessGuard(self.data_dir, max_processes=self.max_processes)
-                live = guard.live_count()
-                cap = guard.max_processes
-                if live >= cap:
-                    return QueueDrainTriggerResult(False, reason=f'at_capacity ({live}/{cap})')
-        except Exception:
-            # If the guard check fails (or ProcessGuard unavailable), allow spawn.
-            # The guard inside the spawned process will still enforce the cap.
-            pass
+        marker_existed = False
+        prev_marker_content = None
+        now = time.time()
+
+        with open(lock_path, 'a+') as lock_file:
+            lock_exclusive(lock_file, blocking=True)
+            try:
+                last = self._read_last_trigger(marker)
+                if now - last < cooldown:
+                    return QueueDrainTriggerResult(False, reason='cooldown')
+
+                # Check process concurrency cap before spawning.
+                # If already at the cap, skip — the existing drainer(s) will handle the queue.
+                try:
+                    if ProcessGuard is not None:
+                        guard = ProcessGuard(self.data_dir, max_processes=self.max_processes)
+                        live = guard.live_count()
+                        cap = guard.max_processes
+                        if live >= cap:
+                            return QueueDrainTriggerResult(False, reason=f'at_capacity ({live}/{cap})')
+                except Exception:
+                    # If the guard check fails (or ProcessGuard unavailable), allow spawn.
+                    # The guard inside the spawned process will still enforce the cap.
+                    pass
+
+                if os.path.exists(marker):
+                    marker_existed = True
+                    try:
+                        with open(marker, 'r') as mf:
+                            prev_marker_content = mf.read()
+                    except OSError:
+                        prev_marker_content = None
+
+                self._write_last_trigger(marker, now)
+            finally:
+                unlock(lock_file)
 
         payload = {
             'server_connection': server_connection or {},
@@ -97,32 +121,43 @@ class QueueDrainTrigger:
         if log_dir:
             os.makedirs(log_dir, exist_ok=True)
 
-        with open(log_path, 'a', buffering=1) as log_file:
-            log_file.write(
-                f"{time.strftime('%Y-%m-%d %H:%M:%S')} "
-                "starting process_queue hook autodrain\n"
-            )
-            proc = subprocess.Popen(
-                [self.python_executable, os.path.join(self.plugin_dir, 'Stash2Plex.py')],
-                stdin=subprocess.PIPE,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-                text=True,
-            )
-            log_file.write(
-                f"{time.strftime('%Y-%m-%d %H:%M:%S')} "
-                f"started process_queue hook autodrain pid={proc.pid}\n"
-            )
         try:
-            if proc.stdin:
-                proc.stdin.write(payload_json)
-                proc.stdin.close()
+            with open(log_path, 'a', buffering=1) as log_file:
+                log_file.write(
+                    f"{time.strftime('%Y-%m-%d %H:%M:%S')} "
+                    "starting process_queue hook autodrain\n"
+                )
+                proc = subprocess.Popen(
+                    [self.python_executable, os.path.join(self.plugin_dir, 'Stash2Plex.py')],
+                    stdin=subprocess.PIPE,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    text=True,
+                )
+                log_file.write(
+                    f"{time.strftime('%Y-%m-%d %H:%M:%S')} "
+                    f"started process_queue hook autodrain pid={proc.pid}\n"
+                )
+            try:
+                if proc.stdin:
+                    proc.stdin.write(payload_json)
+                    proc.stdin.close()
+            except Exception:
+                proc.kill()
+                raise
         except Exception:
-            proc.kill()
+            # Roll back marker so a failed spawn does not block future triggers
+            try:
+                if not marker_existed:
+                    if os.path.exists(marker):
+                        os.unlink(marker)
+                elif prev_marker_content is not None:
+                    self._write_last_trigger_raw(marker, prev_marker_content)
+            except OSError:
+                pass
             raise
 
-        self._write_last_trigger(marker, now)
         return QueueDrainTriggerResult(True, pid=proc.pid)
 
     def _is_enabled(self) -> bool:
@@ -148,10 +183,33 @@ class QueueDrainTrigger:
             return 0.0
 
     @staticmethod
-    def _write_last_trigger(marker: str, timestamp: float) -> None:
-        os.makedirs(os.path.dirname(marker), exist_ok=True)
-        with open(marker, 'w') as f:
-            f.write(str(timestamp))
+    def _write_last_trigger_raw(marker: str, content: str) -> None:
+        marker_dir = os.path.dirname(marker)
+        os.makedirs(marker_dir, exist_ok=True)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode='w',
+                dir=marker_dir,
+                prefix='.hook_autodrain.',
+                suffix='.tmp',
+                delete=False,
+            ) as tmp:
+                tmp_path = tmp.name
+                tmp.write(content)
+                tmp.flush()
+            os.replace(tmp_path, marker)
+        except Exception:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    @classmethod
+    def _write_last_trigger(cls, marker: str, timestamp: float) -> None:
+        cls._write_last_trigger_raw(marker, str(timestamp))
 
     def _log_path(self) -> str:
         return os.getenv(

@@ -9,16 +9,22 @@ import json
 import os
 import pickle
 import sqlite3
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Optional
 
+from shared.file_lock import lock_exclusive, unlock
 from shared.log import create_logger
 
 log_trace, log_debug, log_info, log_warn, log_error = create_logger("Queue")
 
 # Simple counter for job IDs (resets on restart, used for log correlation only)
 _job_counter = itertools.count(1)
+
+# Throttle periodic pruning of old acked rows per queue db_path
+_PRUNE_INTERVAL_SECS = 60.0
+_last_prune_times: dict[str, float] = {}
 
 try:
     from persistqueue.sqlackqueue import SQLiteAckQueue as _SQLiteAckQueue
@@ -303,6 +309,91 @@ def clear_pending_items(queue_path: str) -> int:
         conn.close()
 
 
+def get_queued_scene_statuses(
+    queue_path: str,
+    completed_window: float = 604800.0,
+) -> tuple[set[int], set[int]]:
+    """
+    Get pending/in-progress and recently-completed scene_ids in a single SQLite pass.
+
+    Also ensures a composite index on (status, timestamp) exists and periodically
+    prunes acked (status=5) rows older than completed_window.
+
+    Args:
+        queue_path: Path to queue directory (contains data.db)
+        completed_window: How far back (in seconds) to include completed items.
+            Defaults to 604800 (7 days). Pass 0 to skip completed rows entirely.
+
+    Returns:
+        Tuple of (pending_or_in_progress_ids, recently_completed_ids).
+    """
+    db_path = os.path.join(queue_path, 'data.db')
+    if not os.path.exists(db_path):
+        return set(), set()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA busy_timeout = 5000")
+        cursor = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ack_queue%'"
+        )
+        table = cursor.fetchone()
+        if not table:
+            return set(), set()
+
+        table_name = table[0]
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_{table_name}_status_timestamp "
+            f"ON {table_name}(status, timestamp)"
+        )
+
+        # Always include pending (0, 1) and in-progress (2) rows.
+        # Also include recently-completed (status=5) rows so that a concurrent
+        # reconciliation or Sync-All run doesn't re-enqueue items that were just
+        # processed — the root cause of the infinite requeue loop.
+        now = time.time()
+        if completed_window > 0:
+            cutoff = now - completed_window
+            cursor = conn.execute(
+                f"SELECT status, data FROM {table_name} "
+                f"WHERE status IN (0, 1, 2) "
+                f"OR (status = 5 AND timestamp > ?)",
+                (cutoff,),
+            )
+        else:
+            cutoff = None
+            cursor = conn.execute(
+                f"SELECT status, data FROM {table_name} WHERE status IN (0, 1, 2)"
+            )
+
+        pending_ids: set[int] = set()
+        completed_ids: set[int] = set()
+        for status, raw_data in cursor:
+            try:
+                job = pickle.loads(raw_data)
+                sid = job.get('scene_id')
+                if sid is not None:
+                    if status == 5:
+                        completed_ids.add(int(sid))
+                    else:
+                        pending_ids.add(int(sid))
+            except Exception:
+                continue
+
+        # Periodically prune acked rows older than completed_window
+        if cutoff is not None and (now - _last_prune_times.get(db_path, 0.0) >= _PRUNE_INTERVAL_SECS):
+            conn.execute(
+                f"DELETE FROM {table_name} WHERE status = 5 AND timestamp <= ?",
+                (cutoff,),
+            )
+            conn.commit()
+            _last_prune_times[db_path] = now
+
+        return pending_ids, completed_ids
+    finally:
+        conn.close()
+
+
 def get_queued_scene_ids(queue_path: str, completed_window: float = 604800.0) -> set:
     """
     Get scene_ids for all items currently in queue (pending, in-progress, or recently completed).
@@ -331,50 +422,10 @@ def get_queued_scene_ids(queue_path: str, completed_window: float = 604800.0) ->
     Returns:
         Set of scene_id integers currently in queue (pending, in-progress, or recently completed)
     """
-    db_path = os.path.join(queue_path, 'data.db')
-    if not os.path.exists(db_path):
-        return set()
-
-    conn = sqlite3.connect(db_path)
-    try:
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ack_queue%'"
-        )
-        table = cursor.fetchone()
-        if not table:
-            return set()
-
-        table_name = table[0]
-
-        # Always include pending (0, 1) and in-progress (2) rows.
-        # Also include recently-completed (status=5) rows so that a concurrent
-        # reconciliation or Sync-All run doesn't re-enqueue items that were just
-        # processed — the root cause of the infinite requeue loop.
-        if completed_window > 0:
-            cutoff = time.time() - completed_window
-            cursor = conn.execute(
-                f"SELECT data FROM {table_name} "
-                f"WHERE status IN (0, 1, 2) "
-                f"OR (status = 5 AND timestamp > ?)",
-                (cutoff,),
-            )
-        else:
-            cursor = conn.execute(
-                f"SELECT data FROM {table_name} WHERE status IN (0, 1, 2)"
-            )
-
-        scene_ids = set()
-        for row in cursor:
-            try:
-                job = pickle.loads(row[0])
-                sid = job.get('scene_id')
-                if sid is not None:
-                    scene_ids.add(int(sid))
-            except Exception:
-                continue
-        return scene_ids
-    finally:
-        conn.close()
+    pending_ids, completed_ids = get_queued_scene_statuses(
+        queue_path, completed_window=completed_window
+    )
+    return pending_ids | completed_ids
 
 
 def _get_sync_timestamps_path(data_dir: str) -> str:
@@ -405,25 +456,67 @@ def load_sync_timestamps(data_dir: str) -> dict[int, float]:
         return {}
 
 
-def save_sync_timestamp(data_dir: str, scene_id: int, timestamp: float) -> None:
+def save_sync_timestamp(data_dir: str, scene_id: int, timestamp: float) -> bool:
     """
     Save sync timestamp for a scene.
+
+    Guards the read-modify-write with an exclusive file lock and writes via a
+    unique temporary file + atomic os.replace. If an existing sync_timestamps.json
+    cannot be read or parsed, aborts without overwriting it.
 
     Args:
         data_dir: Queue data directory
         scene_id: Scene ID that was synced
         timestamp: time.time() when sync completed
+
+    Returns:
+        True if saved successfully, False if aborted due to existing file error.
     """
+    os.makedirs(data_dir, exist_ok=True)
     path = _get_sync_timestamps_path(data_dir)
+    lock_path = path + '.lock'
 
-    # Load existing timestamps
-    timestamps = load_sync_timestamps(data_dir)
+    with open(lock_path, 'a+') as lock_file:
+        lock_exclusive(lock_file, blocking=True)
+        try:
+            timestamps: dict[int, float] = {}
+            if os.path.exists(path):
+                try:
+                    with open(path, 'r') as f:
+                        raw = json.load(f)
+                    if not isinstance(raw, dict):
+                        raise ValueError("sync_timestamps.json must contain a JSON object")
+                    timestamps = {int(k): v for k, v in raw.items()}
+                except (json.JSONDecodeError, OSError, ValueError, TypeError) as exc:
+                    log_warn(
+                        f"Aborting save_sync_timestamp for scene {scene_id}: "
+                        f"failed to parse existing {path}: {exc}"
+                    )
+                    return False
 
-    # Update with new timestamp
-    timestamps[scene_id] = timestamp
+            timestamps[int(scene_id)] = timestamp
 
-    # Write back atomically (write to temp, rename)
-    temp_path = path + '.tmp'
-    with open(temp_path, 'w') as f:
-        json.dump(timestamps, f)
-    os.replace(temp_path, path)
+            temp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode='w',
+                    dir=data_dir,
+                    prefix='.sync_timestamps.',
+                    suffix='.tmp',
+                    delete=False,
+                ) as tmp:
+                    temp_path = tmp.name
+                    json.dump(timestamps, tmp)
+                    tmp.flush()
+                os.replace(temp_path, path)
+            except Exception:
+                if temp_path and os.path.exists(temp_path):
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
+                raise
+
+            return True
+        finally:
+            unlock(lock_file)

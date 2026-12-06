@@ -16,7 +16,7 @@ MAX_TAG_NAME_LENGTH = 255       # Individual tag name
 
 # List field limits (count)
 MAX_PERFORMERS = 50             # Maximum performers per item
-MAX_TAGS = 50                   # Maximum tags per item
+MAX_TAGS = 100                  # Maximum tags per item
 MAX_COLLECTIONS = 20            # Maximum collections per item
 
 # Convenience dict for programmatic access

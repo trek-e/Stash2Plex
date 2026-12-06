@@ -251,17 +251,13 @@ class TestPermanentErrorScenarios:
             worker._process_job(job)
 
     def test_http_401_wrapped_as_library_error(self, mock_queue, mock_dlq, mock_config, tmp_path, mock_queue_manager):
-        """HTTP 401 Unauthorized during library lookup gets wrapped as library error.
+        """HTTP 401 Unauthorized during library lookup propagates as PlexPermanentError.
 
-        When plexapi raises Unauthorized while looking up the library section,
-        the inner try-except wraps it as a PermanentError (library not found),
-        which then gets translated to PlexTemporaryError by the outer handler.
-
-        This is a quirk of the current implementation - auth errors during
-        library lookup are not distinguished from actual missing library errors.
+        With H11 fixed, only NotFound/404 is treated as a missing library section;
+        Unauthorized propagates to translate_plex_exception -> PlexPermanentError.
         """
-        from worker.processor import SyncWorker, TransientError
-        from plex.exceptions import PlexTemporaryError
+        from worker.processor import SyncWorker, PermanentError
+        from plex.exceptions import PlexPermanentError
 
         # Add required config attributes
         mock_config.plex_connect_timeout = 10.0
@@ -296,9 +292,7 @@ class TestPermanentErrorScenarios:
             'job_id': 1,
         }
 
-        # The Unauthorized is wrapped as PermanentError by inner handler,
-        # then translated to PlexTemporaryError as "unknown error" by outer handler
-        with pytest.raises((TransientError, PlexTemporaryError)):
+        with pytest.raises((PermanentError, PlexPermanentError)):
             worker._process_job(job)
 
 

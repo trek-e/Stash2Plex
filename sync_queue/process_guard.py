@@ -93,12 +93,14 @@ class ProcessGuard:
         for n in range(self.max_processes):
             path = self._slot_path(n)
             try:
-                fd = open(path, 'w')
+                fd = open(path, 'a+')
                 if not lock_exclusive(fd, blocking=False):
                     fd.close()
                     continue
-                # Write PID for observability (best-effort)
+                # Write PID for observability (best-effort) only after lock succeeds
                 try:
+                    fd.seek(0)
+                    fd.truncate()
                     fd.write(str(os.getpid()))
                     fd.flush()
                 except OSError:
@@ -145,8 +147,10 @@ class ProcessGuard:
         count = 0
         for n in range(self.max_processes):
             path = self._slot_path(n)
+            if not os.path.exists(path):
+                continue
             try:
-                with open(path, 'r') as fd:
+                with open(path, 'a+') as fd:
                     if lock_exclusive(fd, blocking=False):
                         # Got the lock — slot is free
                         unlock(fd)

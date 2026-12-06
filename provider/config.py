@@ -49,7 +49,9 @@ class ProviderSettings(BaseSettings):
     # Optional with sensible defaults
     plex_url: str = "http://host.docker.internal:32400"
     plex_token: str = ""  # Empty = skip Plex registration
+    host: str = "127.0.0.1"
     provider_port: int = 9090
+    api_key: str = ""  # Empty = auth disabled (local dev)
     log_level: str = "info"
 
     # Path mapping rules — populated from YAML config (not env-settable as a list)
@@ -109,15 +111,3 @@ def get_settings() -> ProviderSettings:
                 file=sys.stderr,
             )
         sys.exit(1)
-    except FileNotFoundError:
-        # YAML file not found — this should be handled by pydantic-settings silently,
-        # but if it bubbles up, fall back to env-only
-        logger.debug("YAML config file not found at %s; using env vars only", _YAML_CONFIG_PATH)
-        try:
-            # Try again without the YAML file by using env settings only
-            settings = ProviderSettings.model_construct()
-            # Re-raise to trigger proper error handling
-            return ProviderSettings()
-        except Exception:
-            pass
-        raise

@@ -6,6 +6,7 @@ route registration, and HTTP request logging middleware.
 
 from __future__ import annotations
 
+import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -112,25 +113,53 @@ app.include_router(metadata.router)
 app.include_router(health.router)
 
 
+# ── API key authentication middleware ─────────────────────────────────────────
+
+@app.middleware("http")
+async def verify_api_key(request: Request, call_next) -> Response:  # type: ignore[no-untyped-def]
+    """Enforce API key authentication when S2P_API_KEY is configured."""
+    expected = get_settings().api_key
+    if expected:
+        provided = request.headers.get("x-api-key") or ""
+        if not provided:
+            auth = request.headers.get("authorization") or ""
+            if auth.lower().startswith("bearer "):
+                provided = auth[7:].strip()
+        if not hmac.compare_digest(provided, expected):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+    return await call_next(request)
+
+
 # ── Request logging middleware ────────────────────────────────────────────────
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next) -> Response:  # type: ignore[no-untyped-def]
     """Log all incoming requests with method, path, status, and response time."""
     start = time.perf_counter()
-    response: Response = await call_next(request)
-    elapsed_ms = (time.perf_counter() - start) * 1000
+    status_code = 500
+    try:
+        response: Response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        logger.info(
+            "HTTP request",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status": status_code,
+                "duration_ms": round(elapsed_ms, 2),
+            },
+        )
 
-    logger.info(
-        "HTTP request",
-        extra={
-            "method": request.method,
-            "path": request.url.path,
-            "status": response.status_code,
-            "duration_ms": round(elapsed_ms, 2),
-        },
-    )
-    return response
+
+def _normalize_uvicorn_log_level(log_level: str) -> str:
+    """Normalize log level for uvicorn (e.g., 'warn' -> 'warning')."""
+    normalized = log_level.lower()
+    if normalized == "warn":
+        return "warning"
+    return normalized
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
@@ -141,8 +170,8 @@ if __name__ == "__main__":
     settings = get_settings()
     uvicorn.run(
         "provider.main:app",
-        host="0.0.0.0",
+        host=settings.host,
         port=settings.provider_port,
-        log_level=settings.log_level.lower(),
+        log_level=_normalize_uvicorn_log_level(settings.log_level),
         access_log=False,  # We handle request logging ourselves
     )

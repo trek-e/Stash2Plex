@@ -17,6 +17,10 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+_LOG_ALLOWLIST = ("type", "title", "year", "filename", "guid", "manual")
+_MAX_LOG_VALUE_LEN = 200
+
+
 @router.post("/library/metadata/matches")
 async def match(request: Request) -> JSONResponse:
     """Return an empty match result (stub — Phase 25 will implement real matching)."""
@@ -25,10 +29,25 @@ async def match(request: Request) -> JSONResponse:
     except Exception:
         body = {}
 
-    filename = body.get("filename", "<unknown>")
+    if not isinstance(body, dict):
+        body = {}
+
+    log_fields: dict[str, object] = {}
+    for key in _LOG_ALLOWLIST:
+        if key in body:
+            val = body[key]
+            # 'filename' is a reserved LogRecord attribute in Python's logging module
+            out_key = "media_filename" if key == "filename" else key
+            if isinstance(val, str):
+                log_fields[out_key] = val[:_MAX_LOG_VALUE_LEN]
+            elif isinstance(val, (int, float, bool)) or val is None:
+                log_fields[out_key] = val
+    if "media_filename" not in log_fields:
+        log_fields["media_filename"] = "<unknown>"
+
     logger.info(
         "Match request received",
-        extra={"filename": filename, "body": body},
+        extra=log_fields,
     )
 
     container = MediaContainerResponse(

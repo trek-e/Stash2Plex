@@ -36,7 +36,8 @@ def processor_worker(mock_queue, mock_dlq, mock_config, tmp_path, mock_queue_man
         data_dir=str(tmp_path),
     )
 
-    return worker
+    yield worker
+    worker.close()
 
 
 @pytest.fixture
@@ -465,7 +466,8 @@ class TestFieldClearing:
             config=mock_config,
             data_dir=str(tmp_path),
         )
-        return worker
+        yield worker
+        worker.close()
 
     def test_none_studio_clears_plex_studio(self, clearing_worker):
         """When Stash sends studio=None, existing Plex studio is cleared."""
@@ -614,7 +616,8 @@ class TestListFieldLimits:
             config=mock_config,
             data_dir=str(tmp_path),
         )
-        return worker
+        yield worker
+        worker.close()
 
     def test_performers_truncated_at_max(self, limits_worker, capsys):
         """More than MAX_PERFORMERS performers are truncated with warning."""
@@ -747,7 +750,8 @@ class TestPartialSyncFailure:
             config=mock_config,
             data_dir=str(tmp_path),
         )
-        return worker
+        yield worker
+        worker.close()
 
     def test_performer_sync_fails_job_still_succeeds(self, partial_worker, capsys):
         """When performer sync fails, title sync succeeds, job succeeds."""
@@ -1049,7 +1053,8 @@ class TestSyncToggles:
             config=mock_config,
             data_dir=str(tmp_path),
         )
-        return worker
+        yield worker
+        worker.close()
 
     def test_master_toggle_off_skips_all_fields(self, toggle_worker, capsys):
         """When sync_master=False, no fields are synced."""

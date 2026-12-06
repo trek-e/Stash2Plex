@@ -38,16 +38,22 @@ def extract_scene_metadata(scene: dict[str, Any]) -> dict[str, Any]:
     # gate (validation/quality.py) is what protects the stash-box identify
     # race, not this extractor — do not reintroduce truthiness guards here.
     studio = scene.get('studio')
-    data['studio'] = studio.get('name') if studio else None
+    data['studio'] = studio.get('name') if isinstance(studio, dict) else None
 
     performers = scene.get('performers') or []
-    data['performers'] = [p.get('name') for p in performers if p.get('name')]
+    data['performers'] = [
+        p.get('name') for p in performers
+        if isinstance(p, dict) and p.get('name')
+    ]
 
     tags = scene.get('tags') or []
-    data['tags'] = [t.get('name') for t in tags if t.get('name')]
+    data['tags'] = [
+        t.get('name') for t in tags
+        if isinstance(t, dict) and t.get('name')
+    ]
 
     paths = scene.get('paths', {})
-    if paths:
+    if isinstance(paths, dict) and paths:
         if paths.get('screenshot'):
             data['poster_url'] = paths['screenshot']
         if paths.get('preview'):
@@ -66,6 +72,6 @@ def get_scene_file_path(scene: dict[str, Any]) -> Optional[str]:
         File path string, or None if no files present.
     """
     files = scene.get('files', [])
-    if not files:
+    if not files or not isinstance(files[0], dict):
         return None
     return files[0].get('path')

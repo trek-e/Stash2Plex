@@ -58,22 +58,40 @@ class ReconciliationScheduler:
         self.data_dir = data_dir
         self.state_path = os.path.join(data_dir, self.STATE_FILE)
 
-    def load_state(self) -> ReconciliationState:
-        """Load reconciliation state from disk with file locking.
-
-        Uses platform file locking to prevent concurrent access races.
-        """
+    def _read_state_unlocked(self) -> ReconciliationState:
+        """Read reconciliation state from disk (caller must hold appropriate lock)."""
         try:
             if os.path.exists(self.state_path):
                 with open(self.state_path, 'r') as f:
-                    # Acquire shared lock for reading
-                    lock_shared(f)
-                    try:
-                        data = json.load(f)
-                        return ReconciliationState(**data)
-                    finally:
-                        unlock(f)
+                    data = json.load(f)
+                    return ReconciliationState(**data)
         except (json.JSONDecodeError, TypeError, KeyError, OSError) as e:
+            log_debug(f"Failed to load reconciliation state, using defaults: {e}")
+        return ReconciliationState()
+
+    def _write_state_unlocked(self, state: ReconciliationState) -> None:
+        """Atomically write reconciliation state to disk (caller must hold LOCK_EX)."""
+        tmp_path = self.state_path + '.tmp'
+        with open(tmp_path, 'w') as f:
+            json.dump(asdict(state), f, indent=2)
+        os.replace(tmp_path, self.state_path)
+
+    def load_state(self) -> ReconciliationState:
+        """Load reconciliation state from disk with file locking.
+
+        Uses platform file locking on state_path + '.lock' to prevent concurrent access races.
+        """
+        lock_path = self.state_path + '.lock'
+        try:
+            if not os.path.exists(self.state_path):
+                return ReconciliationState()
+            with open(lock_path, 'a+') as lock_file:
+                lock_shared(lock_file)
+                try:
+                    return self._read_state_unlocked()
+                finally:
+                    unlock(lock_file)
+        except OSError as e:
             log_debug(f"Failed to load reconciliation state, using defaults: {e}")
         return ReconciliationState()
 
@@ -83,17 +101,12 @@ class ReconciliationScheduler:
         Uses exclusive lock during write to prevent concurrent modification.
         Atomic write via tmp file + os.replace() ensures no partial writes.
         """
-        tmp_path = self.state_path + '.tmp'
         lock_path = self.state_path + '.lock'
         try:
-            # Use dedicated lock file to coordinate writes
-            with open(lock_path, 'w') as lock_file:
-                # Acquire exclusive lock for writing
+            with open(lock_path, 'a+') as lock_file:
                 lock_exclusive(lock_file)
                 try:
-                    with open(tmp_path, 'w') as f:
-                        json.dump(asdict(state), f, indent=2)
-                    os.replace(tmp_path, self.state_path)
+                    self._write_state_unlocked(state)
                 finally:
                     unlock(lock_file)
         except OSError as e:
@@ -224,24 +237,33 @@ class ReconciliationScheduler:
             return False
 
     def record_run(self, result, scope: str, is_startup: bool = False) -> None:
-        """Record a completed reconciliation run.
+        """Record a completed reconciliation run atomically under LOCK_EX.
 
         Args:
             result: GapDetectionResult from engine.run()
             scope: Scope string used
             is_startup: Whether this was a startup-triggered run
         """
-        state = self.load_state()
-        state.last_run_time = time.time()
-        state.last_run_scope = scope
-        state.last_gaps_found = result.total_gaps
-        state.last_gaps_by_type = {
-            'empty_metadata': result.empty_metadata_count,
-            'stale_sync': result.stale_sync_count,
-            'missing': result.missing_count,
-        }
-        state.last_enqueued = result.enqueued_count
-        state.last_scenes_checked = result.scenes_checked
-        state.is_startup_run = is_startup
-        state.run_count += 1
-        self.save_state(state)
+        lock_path = self.state_path + '.lock'
+        try:
+            with open(lock_path, 'a+') as lock_file:
+                lock_exclusive(lock_file)
+                try:
+                    state = self._read_state_unlocked()
+                    state.last_run_time = time.time()
+                    state.last_run_scope = scope
+                    state.last_gaps_found = result.total_gaps
+                    state.last_gaps_by_type = {
+                        'empty_metadata': result.empty_metadata_count,
+                        'stale_sync': result.stale_sync_count,
+                        'missing': result.missing_count,
+                    }
+                    state.last_enqueued = result.enqueued_count
+                    state.last_scenes_checked = result.scenes_checked
+                    state.is_startup_run = is_startup
+                    state.run_count += 1
+                    self._write_state_unlocked(state)
+                finally:
+                    unlock(lock_file)
+        except OSError as e:
+            log_debug(f"Failed to record reconciliation run: {e}")
