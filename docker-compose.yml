@@ -10,11 +10,14 @@ services:
     environment:
       - S2P_STASH_URL=${S2P_STASH_URL}
       - S2P_STASH_API_KEY=${S2P_STASH_API_KEY}
-      - S2P_PLEX_URL=${S2P_PLEX_URL:-http://host.docker.internal:32400}
-      - S2P_PLEX_TOKEN=${S2P_PLEX_TOKEN:-}
+      - S2P_COLLECTION_SOURCE=${S2P_COLLECTION_SOURCE:-studio}
+      - S2P_PLEX_LIBRARY_ROOTS=${S2P_PLEX_LIBRARY_ROOTS:-}
+      - S2P_PUBLIC_URL=${S2P_PUBLIC_URL:-}
+      - S2P_API_KEY=${S2P_API_KEY:-}
       - S2P_LOG_LEVEL=${S2P_LOG_LEVEL:-info}
     volumes:
       - ./provider_config:/config
+      - provider_cache:/cache
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9090/health"]
       interval: 30s
@@ -22,3 +25,6 @@ services:
       retries: 3
       start_period: 15s
     restart: unless-stopped
+
+volumes:
+  provider_cache:

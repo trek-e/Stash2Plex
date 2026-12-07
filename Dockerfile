@@ -1,11 +1,13 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    S2P_HOST=0.0.0.0 \
+    S2P_CACHE_DIR=/cache
 
 WORKDIR /app
 
-# Copy shared_lib first (changes less frequently → better layer caching)
+# Copy shared_lib first (changes less frequently -> better layer caching)
 COPY shared_lib/ /app/shared_lib/
 
 # Install provider dependencies before copying code (deps change less often than code)
@@ -21,8 +23,8 @@ RUN groupadd -g 1000 stash && useradd -u 1000 -g stash -s /bin/sh stash
 # Copy provider application code
 COPY provider/ /app/provider/
 
-# Ensure stash user owns the app and config mount point
-RUN chown -R stash:stash /app && mkdir -p /config && chown stash:stash /config
+# Ensure stash user owns the app, config, and cache directories
+RUN chown -R stash:stash /app && mkdir -p /config /cache && chown -R stash:stash /config /cache
 
 USER stash
 
