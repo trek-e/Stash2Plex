@@ -174,6 +174,17 @@ class PathRule(BaseModel):
     plex_pattern: str   # Regex (with capturing groups) that matches Plex paths
     stash_pattern: str  # ``re.sub`` replacement template (``\\1``, ``\\2``, …) for Stash paths
     case_insensitive: bool = False
+    plex_library_root: str = ""
+    test_plex_path: str = ""
+    test_stash_path: str = ""
+
+
+def _is_windows_or_unc_pattern(pattern: str) -> bool:
+    """Return True if a regex pattern or template targets a Windows drive (C:/...) or UNC (//server/...) path."""
+    cleaned = pattern.lstrip("^").replace("\\\\", "/").replace("\\", "/")
+    return cleaned.startswith("//") or (
+        len(cleaned) >= 2 and cleaned[0].isalpha() and cleaned[1] == ":"
+    )
 
 
 class PathMapper:
@@ -193,18 +204,29 @@ class PathMapper:
 
     def __init__(self, rules: list[PathRule]) -> None:
         self._rules = rules
+        self._disabled_indices: set[int] = set()
 
-        def _flags(r: PathRule) -> int:
-            return re.IGNORECASE if r.case_insensitive else 0
+        def _is_ci(r: PathRule) -> bool:
+            return (
+                r.case_insensitive
+                or _is_windows_or_unc_pattern(r.plex_pattern)
+                or _is_windows_or_unc_pattern(r.stash_pattern)
+            )
+
+        self._case_insensitive: list[bool] = [_is_ci(r) for r in rules]
+
+        def _flags(ci: bool) -> int:
+            return re.IGNORECASE if ci else 0
 
         # plex-side: compiled plex_pattern regex.
         self._plex_compiled: list[re.Pattern[str]] = [
-            re.compile(r.plex_pattern, _flags(r)) for r in rules
+            re.compile(r.plex_pattern, _flags(ci))
+            for r, ci in zip(rules, self._case_insensitive)
         ]
         # stash-side: derived match regex from stash_pattern template.
         self._stash_compiled: list[re.Pattern[str]] = [
-            re.compile(_template_to_match_pattern(r.stash_pattern), _flags(r))
-            for r in rules
+            re.compile(_template_to_match_pattern(r.stash_pattern), _flags(ci))
+            for r, ci in zip(rules, self._case_insensitive)
         ]
         # Reverse substitution templates derived from plex_pattern regexes.
         self._plex_repl_templates: list[str] = [
@@ -230,7 +252,9 @@ class PathMapper:
         Returns ``None`` if no rule matches the given path.
         """
         path = self._normalize(plex_path)
-        for rule, plex_re in zip(self._rules, self._plex_compiled):
+        for idx, (rule, plex_re) in enumerate(zip(self._rules, self._plex_compiled)):
+            if idx in self._disabled_indices:
+                continue
             if plex_re.match(path):
                 result = plex_re.sub(rule.stash_pattern, path, count=1)
                 log.debug(
@@ -248,9 +272,11 @@ class PathMapper:
         Returns ``None`` if no rule matches the given path.
         """
         path = self._normalize(stash_path)
-        for rule, stash_re, plex_repl in zip(
-            self._rules, self._stash_compiled, self._plex_repl_templates
+        for idx, (rule, stash_re, plex_repl) in enumerate(
+            zip(self._rules, self._stash_compiled, self._plex_repl_templates)
         ):
+            if idx in self._disabled_indices:
+                continue
             if stash_re.match(path):
                 result = stash_re.sub(plex_repl, path, count=1)
                 log.debug(
@@ -260,6 +286,95 @@ class PathMapper:
                 return result
         log.info("path_mapper: no rule matched stash path %r", path)
         return None
+
+    def validate_rules(self) -> list[str]:
+        """
+        Validate rules that specify ``test_plex_path`` and/or ``test_stash_path``.
+
+        Checks bidirectional roundtrip for each rule with test paths. Failing
+        rules are disabled and a descriptive warning string is returned for each.
+        """
+        warnings: list[str] = []
+        for idx, (rule, plex_re, stash_re, plex_repl, ci) in enumerate(
+            zip(
+                self._rules,
+                self._plex_compiled,
+                self._stash_compiled,
+                self._plex_repl_templates,
+                self._case_insensitive,
+            )
+        ):
+            has_plex = bool(rule.test_plex_path)
+            has_stash = bool(rule.test_stash_path)
+            if not has_plex and not has_stash:
+                continue
+
+            def _eq(a: Optional[str], b: str) -> bool:
+                if a is None:
+                    return False
+                return a.lower() == b.lower() if ci else a == b
+
+            norm_plex = self._normalize(rule.test_plex_path) if has_plex else ""
+            norm_stash = self._normalize(rule.test_stash_path) if has_stash else ""
+
+            failed_reason: Optional[str] = None
+            if has_plex and has_stash:
+                mapped_stash = (
+                    plex_re.sub(rule.stash_pattern, norm_plex, count=1)
+                    if plex_re.match(norm_plex)
+                    else None
+                )
+                mapped_plex = (
+                    stash_re.sub(plex_repl, norm_stash, count=1)
+                    if stash_re.match(norm_stash)
+                    else None
+                )
+                if not _eq(mapped_stash, norm_stash):
+                    failed_reason = (
+                        f"plex->stash produced {mapped_stash!r}, expected {norm_stash!r}"
+                    )
+                elif not _eq(mapped_plex, norm_plex):
+                    failed_reason = (
+                        f"stash->plex produced {mapped_plex!r}, expected {norm_plex!r}"
+                    )
+            elif has_plex:
+                mapped_stash = (
+                    plex_re.sub(rule.stash_pattern, norm_plex, count=1)
+                    if plex_re.match(norm_plex)
+                    else None
+                )
+                roundtrip_plex = (
+                    stash_re.sub(plex_repl, mapped_stash, count=1)
+                    if mapped_stash is not None and stash_re.match(mapped_stash)
+                    else None
+                )
+                if not _eq(roundtrip_plex, norm_plex):
+                    failed_reason = (
+                        f"plex->stash->plex roundtrip produced {roundtrip_plex!r}, expected {norm_plex!r}"
+                    )
+            else:  # has_stash only
+                mapped_plex = (
+                    stash_re.sub(plex_repl, norm_stash, count=1)
+                    if stash_re.match(norm_stash)
+                    else None
+                )
+                roundtrip_stash = (
+                    plex_re.sub(rule.stash_pattern, mapped_plex, count=1)
+                    if mapped_plex is not None and plex_re.match(mapped_plex)
+                    else None
+                )
+                if not _eq(roundtrip_stash, norm_stash):
+                    failed_reason = (
+                        f"stash->plex->stash roundtrip produced {roundtrip_stash!r}, expected {norm_stash!r}"
+                    )
+
+            if failed_reason is not None:
+                self._disabled_indices.add(idx)
+                msg = f"PathRule {rule.name!r} disabled: {failed_reason}"
+                log.warning(msg)
+                warnings.append(msg)
+
+        return warnings
 
     @classmethod
     def from_env(cls, env_value: str) -> "PathMapper":

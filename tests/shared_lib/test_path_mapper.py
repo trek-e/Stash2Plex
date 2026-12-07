@@ -150,3 +150,72 @@ def test_bidirectional_roundtrip():
     assert stash_path is not None
     recovered = mapper.stash_to_plex(stash_path)
     assert recovered == original
+
+
+# ---------------------------------------------------------------------------
+# Windows / UNC auto case-insensitivity
+# ---------------------------------------------------------------------------
+
+def test_windows_drive_auto_case_insensitive():
+    mapper = make_mapper(
+        dict(
+            name="win",
+            plex_pattern=r"^C:/Media/(.*)",
+            stash_pattern=r"D:/Stash/\1",
+        )
+    )
+    assert mapper.plex_to_stash(r"c:\media\Folder\Video.mkv") == "D:/Stash/Folder/Video.mkv"
+    assert mapper.stash_to_plex(r"d:\stash\Folder\Video.mkv") == "C:/Media/Folder/Video.mkv"
+
+
+def test_unc_path_auto_case_insensitive():
+    mapper = make_mapper(
+        dict(
+            name="unc",
+            plex_pattern=r"^//NAS/Media/(.*)",
+            stash_pattern=r"/mnt/stash/\1",
+        )
+    )
+    assert mapper.plex_to_stash(r"\\nas\media\clip.mp4") == "/mnt/stash/clip.mp4"
+
+
+# ---------------------------------------------------------------------------
+# validate_rules & optional fields
+# ---------------------------------------------------------------------------
+
+def test_validate_rules_passing_and_failing():
+    valid_rule = PathRule(
+        name="valid",
+        plex_pattern=r"^/plex/media/(.*)",
+        stash_pattern=r"/stash/media/\1",
+        plex_library_root="/plex/media",
+        test_plex_path="/plex/media/sub/video.mp4",
+        test_stash_path="/stash/media/sub/video.mp4",
+    )
+    broken_rule = PathRule(
+        name="broken",
+        plex_pattern=r"^/other/(.*)",
+        stash_pattern=r"/wrong/\1",
+        test_plex_path="/other/file.mp4",
+        test_stash_path="/expected/file.mp4",
+    )
+    mapper = PathMapper([broken_rule, valid_rule])
+    warnings = mapper.validate_rules()
+
+    assert len(warnings) == 1
+    assert "broken" in warnings[0]
+    # Broken rule is disabled; valid rule still works.
+    assert mapper.plex_to_stash("/other/file.mp4") is None
+    assert mapper.plex_to_stash("/plex/media/sub/video.mp4") == "/stash/media/sub/video.mp4"
+
+
+def test_validate_rules_single_side_roundtrip():
+    rule = PathRule(
+        name="single_side",
+        plex_pattern=r"^/plex/(.*)",
+        stash_pattern=r"/stash/\1",
+        test_plex_path="/plex/a/b.mkv",
+    )
+    mapper = PathMapper([rule])
+    assert mapper.validate_rules() == []
+    assert mapper.plex_to_stash("/plex/a/b.mkv") == "/stash/a/b.mkv"

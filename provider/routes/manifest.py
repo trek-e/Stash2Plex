@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse
 
 from provider import __version__
 from provider.models import (
+    AGENT_ID,
+    AGENT_SCHEME,
     MediaProviderFeature,
     MediaProviderResponse,
     MediaProviderScheme,
@@ -21,8 +23,6 @@ from provider.models import (
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-
-AGENT_ID = "tv.plex.agents.stash2plex"
 
 
 @router.get("/")
@@ -35,12 +35,13 @@ async def manifest() -> JSONResponse:
         Types=[
             MediaProviderType(
                 type=1,  # Movie
-                Scheme=[MediaProviderScheme(scheme=AGENT_ID)],
+                Scheme=[MediaProviderScheme(scheme=AGENT_SCHEME)],
             )
         ],
         Feature=[
             MediaProviderFeature(type="match", key="/library/metadata/matches"),
             MediaProviderFeature(type="metadata", key="/library/metadata"),
+            MediaProviderFeature(type="images", key="/library/metadata"),
         ],
     )
 

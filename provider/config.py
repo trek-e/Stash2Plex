@@ -6,14 +6,16 @@ Required: S2P_STASH_URL, S2P_STASH_API_KEY — missing either causes an immediat
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from functools import lru_cache
-from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit, urlunsplit
 
 import pydantic
-from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, PydanticBaseSettingsSource, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
@@ -47,13 +49,74 @@ class ProviderSettings(BaseSettings):
     stash_api_key: str
 
     # Optional with sensible defaults
-    plex_url: str = "http://host.docker.internal:32400"
-    plex_token: str = ""  # Empty = skip Plex registration
+    host: str = "127.0.0.1"
     provider_port: int = 9090
+    public_url: str = ""
+    api_key: str = ""  # Empty = auth disabled (local dev)
     log_level: str = "info"
+    collection_source: Literal["studio", "groups", "none"] = "studio"
+    plex_library_roots: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    path_rules: list[dict[str, Any]] = Field(default_factory=list)
+    cache_dir: str = "/cache"
+    cache_ttl_seconds: int = 300
+    max_concurrent_stash_requests: int = 8
+    stash_timeout_seconds: float = 10.0
+    gap_history_limit: int = 500
+    plex_url: str = ""  # Optional, pull-only
+    plex_token: str = ""  # Optional, pull-only
 
-    # Path mapping rules — populated from YAML config (not env-settable as a list)
-    path_rules: list[dict[str, Any]] = []
+    @field_validator("stash_url", mode="before")
+    @classmethod
+    def _normalize_stash_url(cls, value: Any) -> Any:
+        """Normalize wildcard bind addresses (0.0.0.0 / ::) to 127.0.0.1 and strip trailing '/'."""
+        if not isinstance(value, str):
+            return value
+        cleaned = value.strip().rstrip("/")
+        if not cleaned:
+            return cleaned
+
+        parts = urlsplit(cleaned)
+        if parts.scheme and parts.netloc:
+            if parts.hostname in ("0.0.0.0", "::"):
+                userinfo = ""
+                if parts.username is not None:
+                    userinfo = parts.username
+                    if parts.password is not None:
+                        userinfo += f":{parts.password}"
+                    userinfo += "@"
+                port = f":{parts.port}" if parts.port is not None else ""
+                netloc = f"{userinfo}127.0.0.1{port}"
+                path = parts.path.rstrip("/")
+                return urlunsplit((parts.scheme, netloc, path, parts.query, parts.fragment)).rstrip("/")
+            return cleaned
+
+        if cleaned.startswith("0.0.0.0"):
+            cleaned = "127.0.0.1" + cleaned[len("0.0.0.0") :]
+        elif cleaned.startswith("[::]"):
+            cleaned = "127.0.0.1" + cleaned[len("[::]") :]
+        elif cleaned.startswith("::"):
+            cleaned = "127.0.0.1" + cleaned[len("::") :]
+        return cleaned.rstrip("/")
+
+    @field_validator("plex_library_roots", mode="before")
+    @classmethod
+    def _parse_plex_library_roots(cls, value: Any) -> list[str]:
+        """Parse plex_library_roots from a comma-separated string, JSON list, or list."""
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.startswith("["):
+                try:
+                    parsed = json.loads(stripped)
+                    if isinstance(parsed, list):
+                        return [str(item).strip() for item in parsed if str(item).strip()]
+                except json.JSONDecodeError:
+                    pass
+            return [item.strip() for item in stripped.split(",") if item.strip()]
+        if isinstance(value, (list, tuple, set)):
+            return [str(item).strip() for item in value if str(item).strip()]
+        raise ValueError("plex_library_roots must be a list of strings or a comma-separated string")
 
     @classmethod
     def settings_customise_sources(
@@ -109,15 +172,3 @@ def get_settings() -> ProviderSettings:
                 file=sys.stderr,
             )
         sys.exit(1)
-    except FileNotFoundError:
-        # YAML file not found — this should be handled by pydantic-settings silently,
-        # but if it bubbles up, fall back to env-only
-        logger.debug("YAML config file not found at %s; using env vars only", _YAML_CONFIG_PATH)
-        try:
-            # Try again without the YAML file by using env settings only
-            settings = ProviderSettings.model_construct()
-            # Re-raise to trigger proper error handling
-            return ProviderSettings()
-        except Exception:
-            pass
-        raise
