@@ -1,0 +1,660 @@
+/*
+ * Stash2Plex settings window.
+ *
+ * Adds a "Settings" button beside Stash2Plex in Settings > Plugins. It opens a
+ * window that groups the plugin's settings into tabs, signs in to Plex to pick
+ * a server, lists the server's libraries to choose from, and works out the
+ * path map by finding Plex's files in Stash.
+ *
+ * Settings are saved through Stash's own settings store (the same one the
+ * plain list uses), so the two never overwrite each other. Plex sign-in runs
+ * in the browser against plex.tv; everything that talks to the Plex server
+ * goes through the plugin (runPluginOperation), so it is tested from where
+ * Stash runs, which is where syncing happens.
+ *
+ * Plain JavaScript with React.createElement: Stash loads plugin files as they
+ * are, without a build step.
+ */
+(function () {
+  'use strict';
+
+  var api = window.PluginApi;
+  // Needs the plugin API of recent Stash versions (written against v0.32);
+  // without it the plain list of settings is all there is.
+  if (!api || !api.React || !api.patch || !api.hooks || !api.hooks.useSettings) return;
+
+  var PLUGIN_ID = 'Stash2Plex';
+  var React = api.React;
+  var h = React.createElement;
+  var useState = React.useState;
+  var useEffect = React.useEffect;
+  var useRef = React.useRef;
+  var B = api.libraries.Bootstrap;
+
+  // ---------------------------------------------------------------------------
+  // Layout of the settings
+  // ---------------------------------------------------------------------------
+
+  // Tabs and the settings on them, in order. Settings this version of the
+  // plugin doesn't have are skipped; settings not listed go under Advanced.
+  var TABS = [
+    { key: 'plex', title: 'Plex', fields: ['plex_url', 'plex_token', 'plex_library', 'plex_unmatched_path_map'] },
+    {
+      key: 'sync', title: 'What to sync', fields: [
+        'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline', 'sync_date',
+        'sync_performers', 'sync_tags', 'max_tags', 'sync_poster', 'poster_style',
+        'sync_background', 'preserve_plex_edits']
+    },
+    {
+      key: 'collections', title: 'Collections', fields: [
+        'sync_collection', 'collection_site_prefix', 'collection_network',
+        'collection_network_prefix', 'collection_details', 'collection_text_posters',
+        'collection_sort_ignore_prefix']
+    },
+    {
+      key: 'matching', title: 'Matching', fields: [
+        'strict_matching', 'full_path_matching', 'skip_not_found', 'trigger_plex_scan']
+    },
+    { key: 'reconcile', title: 'Reconcile', fields: ['reconcile_interval', 'reconcile_scope', 'reconcile_missing'] },
+    {
+      key: 'advanced', title: 'Advanced', fields: [
+        'enabled', 'stash_url', 'stash_api_key', 'max_retries', 'poll_interval',
+        'connect_timeout', 'read_timeout', 'debug_logging', 'obfuscate_paths']
+    },
+  ];
+
+  // A setting greyed out while the one it depends on is off.
+  var DEPENDS_ON = {
+    sync_studio: 'sync_master', sync_summary: 'sync_master', sync_tagline: 'sync_master',
+    sync_date: 'sync_master', sync_performers: 'sync_master', sync_tags: 'sync_master',
+    sync_poster: 'sync_master', sync_background: 'sync_master', sync_collection: 'sync_master',
+    max_tags: 'sync_tags', poster_style: 'sync_poster',
+    collection_site_prefix: 'sync_collection', collection_network: 'sync_collection',
+    collection_network_prefix: 'collection_network', collection_details: 'sync_collection',
+    collection_text_posters: 'collection_details', collection_sort_ignore_prefix: 'sync_collection',
+  };
+
+  var SECRET = { plex_token: true, stash_api_key: true };
+
+  // Used until the plugin answers with its own (for example while its Python
+  // packages are still being installed).
+  var FALLBACK_CHOICES = {
+    reconcile_interval: ['never', 'hourly', 'daily', 'weekly'],
+    reconcile_scope: ['all', '24h', '7days'],
+    poster_style: ['fit', 'crop'],
+  };
+
+  // ---------------------------------------------------------------------------
+  // Talking to Stash, the plugin and plex.tv
+  // ---------------------------------------------------------------------------
+
+  function graphql(query, variables) {
+    return fetch(new URL('graphql', document.baseURI).toString(), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: query, variables: variables || {} }),
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (body) {
+        if (body.errors && body.errors.length) throw new Error(body.errors[0].message);
+        return body.data;
+      });
+  }
+
+  // Runs one of plex/settings_ops.py's operations in the plugin.
+  function runOp(op, args) {
+    var input = Object.assign({}, args || {}, { settings_op: op });
+    return graphql(
+      'mutation ($id: ID!, $args: Map) { runPluginOperation(plugin_id: $id, args: $args) }',
+      { id: PLUGIN_ID, args: input }
+    ).then(function (data) { return data.runPluginOperation; });
+  }
+
+  function clientId() {
+    var key = 'stash2plex.plexClientId';
+    var id = window.localStorage.getItem(key);
+    if (!id) {
+      id = window.crypto && window.crypto.randomUUID
+        ? window.crypto.randomUUID()
+        : 'stash2plex-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+      window.localStorage.setItem(key, id);
+    }
+    return id;
+  }
+
+  function plexHeaders(token) {
+    var headers = {
+      Accept: 'application/json',
+      'X-Plex-Product': 'Stash2Plex',
+      'X-Plex-Client-Identifier': clientId(),
+    };
+    if (token) headers['X-Plex-Token'] = token;
+    return headers;
+  }
+
+  function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+
+  // Plex's PIN sign-in: the user approves in a plex.tv window, and we poll the
+  // PIN until it carries a token. The window must be opened by the click
+  // itself (pop-up blockers), so the caller opens it and passes it in.
+  function plexSignIn(popup, isCancelled) {
+    var pin;
+    return fetch('https://plex.tv/api/v2/pins?strong=true', { method: 'POST', headers: plexHeaders() })
+      .then(function (r) {
+        if (!r.ok) throw new Error('plex.tv answered ' + r.status);
+        return r.json();
+      })
+      .then(function (p) {
+        pin = p;
+        var params = [
+          ['clientID', clientId()], ['code', pin.code], ['context[device][product]', 'Stash2Plex'],
+        ].map(function (kv) { return encodeURIComponent(kv[0]) + '=' + encodeURIComponent(kv[1]); }).join('&');
+        popup.location.href = 'https://app.plex.tv/auth/#!?' + params;
+        var deadline = Date.now() + 5 * 60 * 1000;
+
+        function check() {
+          return fetch('https://plex.tv/api/v2/pins/' + pin.id, { headers: plexHeaders() })
+            .then(function (r) { return r.ok ? r.json() : {}; })
+            .then(function (p) { return p.authToken || null; });
+        }
+
+        function poll() {
+          if (isCancelled()) throw new Error('Sign-in cancelled');
+          if (Date.now() > deadline) throw new Error('Sign-in timed out');
+          var closed = popup.closed;
+          return check().then(function (token) {
+            if (token) {
+              try { popup.close(); } catch (e) { /* already closed */ }
+              return token;
+            }
+            if (closed) throw new Error('The Plex window was closed before signing in');
+            return sleep(1500).then(poll);
+          });
+        }
+        return sleep(1500).then(poll);
+      });
+  }
+
+  function plexServers(token) {
+    return fetch('https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1', { headers: plexHeaders(token) })
+      .then(function (r) {
+        if (!r.ok) throw new Error('plex.tv answered ' + r.status);
+        return r.json();
+      })
+      .then(function (resources) {
+        return resources
+          .filter(function (r) { return (r.provides || '').split(',').indexOf('server') >= 0; })
+          .sort(function (a, b) { return (b.owned ? 1 : 0) - (a.owned ? 1 : 0) || a.name.localeCompare(b.name); });
+      });
+  }
+
+  // A server's addresses, best first: local, then remote, then Plex's relay.
+  // Local servers also get a plain http:// address, which needs no
+  // certificate and is what most setups use.
+  function serverUrls(server) {
+    var rank = function (c) { return c.relay ? 2 : c.local ? 0 : 1; };
+    var urls = [];
+    (server.connections || []).slice()
+      .sort(function (a, b) { return rank(a) - rank(b); })
+      .forEach(function (c) {
+        if (c.local && !c.relay && !c.IPv6 && c.address) {
+          urls.push({ url: 'http://' + c.address + ':' + c.port, local: true, relay: false });
+        }
+        if (c.uri) urls.push({ url: c.uri, local: !!c.local, relay: !!c.relay });
+      });
+    var seen = {};
+    return urls.filter(function (u) { return seen[u.url] ? false : (seen[u.url] = true); });
+  }
+
+  function splitList(value) {
+    return String(value || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+
+  function splitRules(value) {
+    return String(value || '').split(';').map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+
+  // "· /first/folder" or "· /first/folder (+3 more)"; the full list is in the tooltip.
+  function folderSummary(locations) {
+    if (!locations.length) return '';
+    var more = locations.length - 1;
+    return ' · ' + locations[0] + (more ? ' (+' + more + ' more)' : '');
+  }
+
+  function errorText(e) { return (e && e.message) || String(e); }
+
+  // ---------------------------------------------------------------------------
+  // Small pieces
+  // ---------------------------------------------------------------------------
+
+  function Help(props) {
+    return props.children ? h('small', { className: 'form-text text-muted' }, props.children) : null;
+  }
+
+  function Status(props) {
+    if (props.busy) return h('span', { className: 's2p-status' }, h(B.Spinner, { animation: 'border', size: 'sm' }), ' ', props.busy);
+    if (props.error) return h('span', { className: 's2p-status text-danger' }, props.error);
+    if (props.ok) return h('span', { className: 's2p-status text-success' }, props.ok);
+    return null;
+  }
+
+  function Field(props) {
+    var def = props.def;
+    var label = def.display_name || def.name;
+    var id = 's2p-field-' + def.name;
+    var value = props.value;
+
+    if (def.type === 'BOOLEAN') {
+      return h(B.Form.Group, { className: 's2p-field' },
+        h(B.Form.Check, {
+          type: 'switch', id: id, label: label, checked: !!value, disabled: props.disabled,
+          onChange: function (e) { props.onChange(e.target.checked); },
+        }),
+        h(Help, null, def.description));
+    }
+
+    var control;
+    if (props.choices) {
+      control = h(B.Form.Control, {
+        as: 'select', id: id, value: value == null ? '' : String(value), disabled: props.disabled,
+        onChange: function (e) { props.onChange(e.target.value); },
+      }, props.choices.map(function (c) { return h('option', { key: c, value: c }, c); }));
+    } else if (def.type === 'NUMBER') {
+      control = h(B.Form.Control, {
+        type: 'number', id: id, value: value == null ? '' : value, disabled: props.disabled,
+        onChange: function (e) {
+          if (e.target.value === '') return;
+          var n = Number(e.target.value);
+          if (!isNaN(n)) props.onChange(n);
+        },
+      });
+    } else {
+      control = h(SecretAwareInput, {
+        id: id, secret: !!SECRET[def.name], value: value == null ? '' : String(value),
+        disabled: props.disabled, onChange: props.onChange,
+      });
+    }
+
+    return h(B.Form.Group, { className: 's2p-field' },
+      h(B.Form.Label, { htmlFor: id }, label),
+      control,
+      props.extra || null,
+      h(Help, null, def.description));
+  }
+
+  function SecretAwareInput(props) {
+    var shown = useState(false);
+    var input = h(B.Form.Control, {
+      type: props.secret && !shown[0] ? 'password' : 'text', id: props.id, value: props.value,
+      disabled: props.disabled, autoComplete: 'off',
+      onChange: function (e) { props.onChange(e.target.value); },
+    });
+    if (!props.secret) return input;
+    return h(B.InputGroup, null, input,
+      h(B.InputGroup.Append, null,
+        h(B.Button, { variant: 'secondary', onClick: function () { shown[1](!shown[0]); } }, shown[0] ? 'Hide' : 'Show')));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Plex: sign in, pick a server and address
+  // ---------------------------------------------------------------------------
+
+  function PlexConnection(props) {
+    var url = props.value('plex_url');
+    var token = props.value('plex_token');
+    var check = useState({});        // {busy, ok, error} for the current address
+    var signIn = useState({});       // {busy, error}
+    var servers = useState(null);    // servers from plex.tv after signing in
+    var serverIdx = useState(0);
+    var probes = useState(null);     // probe results for the chosen server's addresses
+    var cancelled = useRef(false);
+
+    useEffect(function () { return function () { cancelled.current = true; }; }, []);
+
+    function checkCurrent() {
+      if (!url || !token) { check[1]({ error: 'Enter a server address and token, or sign in with Plex.' }); return; }
+      check[1]({ busy: 'Checking from Stash…' });
+      runOp('probe', { urls: [url], token: token }).then(function (res) {
+        var r = res.results[0];
+        if (r.ok) check[1]({ ok: 'Stash reaches ' + (r.name || 'the server') + ' (Plex ' + (r.version || '?') + ') in ' + r.ms + ' ms' });
+        else check[1]({ error: 'Stash can’t use ' + r.url + ': ' + r.error });
+      }).catch(function (e) { check[1]({ error: errorText(e) }); });
+    }
+
+    useEffect(function () { if (url && token) checkCurrent(); }, []);  // once, on opening
+
+    function startSignIn() {
+      var popup = window.open('', 'stash2plex-plex-auth', 'width=600,height=720');
+      if (!popup) { signIn[1]({ error: 'The browser blocked the Plex sign-in window. Allow pop-ups for Stash and try again.' }); return; }
+      signIn[1]({ busy: 'Waiting for you to sign in to Plex in the other window…' });
+      servers[1](null);
+      probes[1](null);
+      plexSignIn(popup, function () { return cancelled.current; })
+        .then(function (accountToken) {
+          signIn[1]({ busy: 'Finding your Plex servers…' });
+          return plexServers(accountToken);
+        })
+        .then(function (list) {
+          if (!list.length) throw new Error('This Plex account has no servers.');
+          servers[1](list);
+          signIn[1]({});
+          chooseServer(list, 0);
+        })
+        .catch(function (e) {
+          try { popup.close(); } catch (err) { /* ignore */ }
+          signIn[1]({ error: errorText(e) });
+        });
+    }
+
+    function chooseServer(list, idx) {
+      serverIdx[1](idx);
+      var server = list[idx];
+      var urls = serverUrls(server);
+      probes[1]({ busy: true, urls: urls, results: {} });
+      runOp('probe', { urls: urls.map(function (u) { return u.url; }), token: server.accessToken })
+        .then(function (res) {
+          var byUrl = {};
+          res.results.forEach(function (r) { byUrl[r.url] = r; });
+          var first = urls.filter(function (u) { return byUrl[u.url] && byUrl[u.url].ok; })[0];
+          probes[1]({ urls: urls, results: byUrl, chosen: first ? first.url : null });
+        })
+        .catch(function (e) { probes[1]({ urls: urls, results: {}, error: errorText(e) }); });
+    }
+
+    function pickAddress(address) {
+      var server = servers[0][serverIdx[0]];
+      props.set('plex_url', address);
+      props.set('plex_token', server.accessToken);
+      var r = probes[0].results[address];
+      check[1]({ ok: 'Using ' + server.name + ' at ' + address + (r && r.ms != null ? ' (' + r.ms + ' ms from Stash)' : '') + '. Save to keep it.' });
+      props.onServerChosen();
+    }
+
+    var serverList = servers[0];
+    var probe = probes[0];
+
+    return h('div', { className: 's2p-plex' },
+      h('div', { className: 's2p-row' },
+        h(B.Button, { variant: 'primary', onClick: startSignIn, disabled: !!signIn[0].busy }, 'Sign in with Plex'),
+        h(B.Button, { variant: 'secondary', onClick: checkCurrent, disabled: !!check[0].busy }, 'Check connection'),
+        h(Status, check[0])),
+      h(Status, signIn[0]),
+      serverList ? h('div', { className: 's2p-servers' },
+        h(B.Form.Group, null,
+          h(B.Form.Label, { htmlFor: 's2p-server' }, 'Server'),
+          h(B.Form.Control, {
+            as: 'select', id: 's2p-server', value: serverIdx[0],
+            onChange: function (e) { chooseServer(serverList, Number(e.target.value)); },
+          }, serverList.map(function (s, i) {
+            return h('option', { key: s.clientIdentifier, value: i }, s.name + (s.owned ? '' : ' (shared with you)'));
+          }))),
+        probe ? h('div', null,
+          h('div', { className: 's2p-subtitle' }, 'Addresses, as seen from Stash'),
+          probe.error ? h('div', { className: 'text-danger' }, probe.error) : null,
+          h(B.Table, { size: 'sm', className: 's2p-table' },
+            h('tbody', null, probe.urls.map(function (u) {
+              var r = probe.results[u.url];
+              var state = !r ? (probe.busy ? h(B.Spinner, { animation: 'border', size: 'sm' }) : '–')
+                : r.ok ? h('span', { className: 'text-success' }, 'reachable, ' + r.ms + ' ms')
+                  : h('span', { className: 'text-muted' }, r.error);
+              return h('tr', { key: u.url },
+                h('td', null, h('code', null, u.url),
+                  u.relay ? h(B.Badge, { variant: 'warning', className: 'ml-2' }, 'relay, slow') : null,
+                  !u.relay && !u.local ? h(B.Badge, { variant: 'secondary', className: 'ml-2' }, 'remote') : null),
+                h('td', { className: 's2p-nowrap' }, state),
+                h('td', { className: 's2p-nowrap text-right' }, r && r.ok ? h(B.Button, {
+                  size: 'sm', variant: u.url === probe.chosen ? 'primary' : 'secondary',
+                  onClick: function () { pickAddress(u.url); },
+                }, 'Use') : null));
+            }))),
+          !probe.busy && !probe.chosen && !probe.error
+            ? h('div', { className: 'text-danger' }, 'Stash can’t reach any of this server’s addresses. If Plex runs elsewhere on your network, enter its address below.')
+            : null)
+          : null)
+        : null);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Libraries
+  // ---------------------------------------------------------------------------
+
+  function LibraryPicker(props) {
+    var url = props.value('plex_url');
+    var token = props.value('plex_token');
+    var chosen = splitList(props.value('plex_library'));
+    var state = useState({});  // {busy, error, libraries}
+
+    function load() {
+      if (!url || !token) { state[1]({ error: 'Connect to Plex first.' }); return; }
+      state[1]({ busy: 'Loading libraries…' });
+      runOp('libraries', { url: url, token: token })
+        .then(function (res) { state[1]({ libraries: res.libraries }); })
+        .catch(function (e) { state[1]({ error: errorText(e) }); });
+    }
+
+    useEffect(function () { if (url && token) load(); }, [props.reloadKey]);
+
+    var libs = state[0].libraries;
+    var known = (libs || []).map(function (l) { return l.title.toLowerCase(); });
+    var missing = chosen.filter(function (c) { return libs && known.indexOf(c.toLowerCase()) < 0; });
+
+    function toggle(title, on) {
+      var next = chosen.filter(function (c) { return c.toLowerCase() !== title.toLowerCase(); });
+      if (on) next.push(title);
+      props.set('plex_library', next.join(', '));
+    }
+
+    return h('div', { className: 's2p-libraries' },
+      h('div', { className: 's2p-row' },
+        h('div', { className: 's2p-subtitle' }, 'Libraries to sync to'),
+        h(B.Button, { size: 'sm', variant: 'secondary', onClick: load, disabled: !!state[0].busy }, libs ? 'Reload' : 'Load'),
+        h(Status, { busy: state[0].busy, error: state[0].error })),
+      libs ? h('div', { className: 's2p-library-list' },
+        libs.map(function (lib) {
+          var on = chosen.some(function (c) { return c.toLowerCase() === lib.title.toLowerCase(); });
+          return h(B.Form.Check, {
+            key: lib.key, type: 'checkbox', id: 's2p-lib-' + lib.key, checked: on,
+            onChange: function (e) { toggle(lib.title, e.target.checked); },
+            label: h('span', { title: lib.locations.join('\n') }, lib.title, ' ',
+              h('small', { className: 'text-muted' }, lib.type + folderSummary(lib.locations))),
+          });
+        })) : null,
+      libs && !chosen.length ? h(Help, null, 'None ticked: every library on the server is searched.') : null,
+      missing.length ? h('div', { className: 'text-warning' }, 'Not on this server: ' + missing.join(', ')) : null);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Path map detection
+  // ---------------------------------------------------------------------------
+
+  function PathMapDetect(props) {
+    var url = props.value('plex_url');
+    var token = props.value('plex_token');
+    var state = useState({});  // {busy, error, result}
+
+    function detect() {
+      if (!url || !token) { state[1]({ error: 'Connect to Plex first.' }); return; }
+      state[1]({ busy: 'Looking for Plex files in Stash…' });
+      runOp('detect_path_map', { url: url, token: token, libraries: splitList(props.value('plex_library')) })
+        .then(function (res) { state[1]({ result: res }); })
+        .catch(function (e) { state[1]({ error: errorText(e) }); });
+    }
+
+    var current = splitRules(props.value('plex_unmatched_path_map'));
+    function add(rule) {
+      if (current.some(function (r) { return r.toLowerCase() === rule.toLowerCase(); })) return;
+      props.set('plex_unmatched_path_map', current.concat([rule]).join('; '));
+    }
+
+    var res = state[0].result;
+    return h('div', { className: 's2p-pathmap' },
+      h('div', { className: 's2p-row' },
+        h(B.Button, { size: 'sm', variant: 'secondary', onClick: detect, disabled: !!state[0].busy }, 'Detect from Plex and Stash'),
+        h(Status, { busy: state[0].busy, error: state[0].error })),
+      res ? h('div', { className: 's2p-detect' },
+        h(Help, null,
+          'Looked at ' + res.sampled + ' Plex files: ' + res.same + ' at the same path in Stash, ' +
+          res.not_in_stash + ' not found in Stash' + (res.unclear ? ', ' + res.unclear + ' unclear' : '') + '.'),
+        res.rules.length ? h(B.Table, { size: 'sm', className: 's2p-table' }, h('tbody', null,
+          res.rules.map(function (r) {
+            var have = current.some(function (c) { return c.toLowerCase() === r.rule.toLowerCase(); });
+            return h('tr', { key: r.rule },
+              h('td', null, h('code', null, r.rule),
+                h('div', null, h('small', { className: 'text-muted' }, 'Plex ' + r.example.plex)),
+                h('div', null, h('small', { className: 'text-muted' }, 'Stash ' + r.example.stash))),
+              h('td', { className: 's2p-nowrap' }, r.count + ' file' + (r.count === 1 ? '' : 's')),
+              h('td', { className: 's2p-nowrap text-right' }, have ? h('span', { className: 'text-success' }, 'added')
+                : h(B.Button, { size: 'sm', onClick: function () { add(r.rule); } }, 'Add')));
+          })))
+          : h(Help, null, res.same ? 'Plex and Stash see the same paths: no path map needed.' : 'No rule could be worked out from these files.'))
+        : null);
+  }
+
+  // ---------------------------------------------------------------------------
+  // The window
+  // ---------------------------------------------------------------------------
+
+  function SettingsModal(props) {
+    var ctx = api.hooks.useSettings();
+    var saved = (ctx.plugins && ctx.plugins[PLUGIN_ID]) || {};
+    var draftState = useState({});
+    var draft = draftState[0];
+    var schemaState = useState(null);
+    var tabState = useState('plex');
+    var libsKey = useState(0);
+
+    useEffect(function () {
+      runOp('schema').then(schemaState[1]).catch(function () { schemaState[1]({ defaults: {}, choices: FALLBACK_CHOICES }); });
+    }, []);
+
+    var defaults = (schemaState[0] && schemaState[0].defaults) || {};
+    var choices = (schemaState[0] && schemaState[0].choices) || FALLBACK_CHOICES;
+
+    function value(name) {
+      if (Object.prototype.hasOwnProperty.call(draft, name)) return draft[name];
+      if (saved[name] !== undefined && saved[name] !== null) return saved[name];
+      return defaults[name];
+    }
+    function set(name, v) {
+      draftState[1](function (d) { var n = Object.assign({}, d); n[name] = v; return n; });
+    }
+    function disabled(name) {
+      var parent = DEPENDS_ON[name];
+      if (!parent || !props.defs.some(function (d) { return d.name === parent; })) return false;
+      return !value(parent) || disabled(parent);
+    }
+
+    var changed = Object.keys(draft).filter(function (k) { return draft[k] !== saved[k]; });
+
+    function save() {
+      var next = Object.assign({}, saved);
+      changed.forEach(function (k) { next[k] = draft[k]; });
+      ctx.savePluginSettings(PLUGIN_ID, next);
+      props.onHide();
+    }
+
+    var byName = {};
+    props.defs.forEach(function (d) { byName[d.name] = d; });
+    var listed = {};
+    var tabs = TABS.map(function (t) {
+      var names = t.fields.filter(function (n) { return byName[n]; });
+      names.forEach(function (n) { listed[n] = true; });
+      return { key: t.key, title: t.title, names: names };
+    });
+    var advanced = tabs[tabs.length - 1];
+    props.defs.forEach(function (d) { if (!listed[d.name]) advanced.names.push(d.name); });
+
+    function field(name, extra) {
+      return h(Field, {
+        key: name, def: byName[name], value: value(name), disabled: disabled(name),
+        choices: choices[name], extra: extra,
+        onChange: function (v) { set(name, v); },
+      });
+    }
+
+    var common = { value: value, set: set };
+
+    function tabBody(t) {
+      if (t.key !== 'plex') return t.names.map(function (n) { return field(n); });
+      return [
+        h(PlexConnection, Object.assign({ key: 'connection', onServerChosen: function () { libsKey[1](libsKey[0] + 1); } }, common)),
+        byName.plex_url ? field('plex_url') : null,
+        byName.plex_token ? field('plex_token') : null,
+        byName.plex_library ? h(LibraryPicker, Object.assign({ key: 'libraries', reloadKey: libsKey[0] }, common)) : null,
+        byName.plex_library ? field('plex_library') : null,
+        byName.plex_unmatched_path_map ? field('plex_unmatched_path_map', h(PathMapDetect, common)) : null,
+      ].concat(t.names.filter(function (n) {
+        return ['plex_url', 'plex_token', 'plex_library', 'plex_unmatched_path_map'].indexOf(n) < 0;
+      }).map(function (n) { return field(n); }));
+    }
+
+    return h(B.Modal, { show: true, onHide: props.onHide, size: 'lg', dialogClassName: 's2p-modal', scrollable: true },
+      h(B.Modal.Header, { closeButton: true }, h(B.Modal.Title, null, 'Stash2Plex settings')),
+      h(B.Modal.Body, null, !schemaState[0]
+        ? h('div', { className: 'text-center p-4' }, h(B.Spinner, { animation: 'border' }))
+        : h(B.Tabs, { id: 's2p-tabs', activeKey: tabState[0], onSelect: function (k) { tabState[1](k); }, className: 'mb-3' },
+          tabs.filter(function (t) { return t.names.length || t.key === 'plex'; }).map(function (t) {
+            return h(B.Tab, { key: t.key, eventKey: t.key, title: t.title }, tabBody(t));
+          }))),
+      h(B.Modal.Footer, null,
+        h('span', { className: 'text-muted mr-auto' },
+          changed.length ? changed.length + ' unsaved change' + (changed.length === 1 ? '' : 's') : 'No changes'),
+        h(B.Button, { variant: 'secondary', onClick: props.onHide }, 'Cancel'),
+        h(B.Button, { variant: 'primary', onClick: save, disabled: !changed.length }, 'Save')));
+  }
+
+  function SettingsButton(props) {
+    var open = useState(false);
+    // Clicks inside the window must not reach the plugin row, which would
+    // fold or unfold it (React passes portal events up the component tree).
+    return h('span', { className: 's2p-launch', onClick: function (e) { e.stopPropagation(); } },
+      h(B.Button, { variant: 'secondary', size: 'sm', onClick: function () { open[1](true); } }, 'Settings'),
+      open[0] ? h(SettingsModal, { defs: props.defs, onHide: function () { open[1](false); } }) : null);
+  }
+
+  // The plain list of every setting, folded away behind a button.
+  function PlainSettings(props) {
+    var shown = useState(false);
+    return h('div', { className: 's2p-plain' },
+      h('div', { className: 'setting' },
+        h('div', null,
+          h('h3', null, 'All settings as a list'),
+          h('div', { className: 'sub-heading' }, 'The Settings button beside Stash2Plex groups these, signs in to Plex and lists your libraries.')),
+        h('div', null, h(B.Button, { variant: 'secondary', size: 'sm', onClick: function () { shown[1](!shown[0]); } }, shown[0] ? 'Hide' : 'Show'))),
+      h('div', { style: { display: shown[0] ? '' : 'none' } }, props.children));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Hooking into Settings > Plugins
+  // ---------------------------------------------------------------------------
+
+  function isOurs(element) {
+    return element && element.props && element.props.pluginID === PLUGIN_ID && Array.isArray(element.props.settings);
+  }
+
+  // Each plugin is a SettingGroup whose children include its PluginSettings;
+  // ours gets the button beside the Enable button.
+  api.patch.before('SettingGroup', function () {
+    var args = Array.prototype.slice.call(arguments);
+    var props = args[0];
+    if (!props) return args;
+    var ours = React.Children.toArray(props.children).filter(isOurs)[0];
+    if (!ours) return args;
+    args[0] = Object.assign({}, props, {
+      topLevel: h(React.Fragment, null, h(SettingsButton, { defs: ours.props.settings }), props.topLevel),
+    });
+    return args;
+  });
+
+  api.patch.instead('PluginSettings', function () {
+    var args = Array.prototype.slice.call(arguments);
+    var next = args.pop();
+    var props = args[0] || {};
+    // The original is always rendered (its hooks must run every time); for
+    // Stash2Plex it is just folded away.
+    var original = next.apply(null, args);
+    if (props.pluginID !== PLUGIN_ID) return original;
+    return h(PlainSettings, null, original);
+  });
+})();

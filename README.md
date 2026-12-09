@@ -45,6 +45,10 @@ Stash2Plex is a Stash plugin that automatically syncs scene metadata from Stash 
 
 ### Get Your Plex Token
 
+The easiest way: after installing, open **Settings > Plugins**, click **Settings**
+beside Stash2Plex and choose **Sign in with Plex**. The settings window then
+lists your servers and libraries to pick from. To find the token by hand:
+
 1. Open Plex Web App and sign in
 2. Open any item in your library
 3. Click the three-dot menu and select "Get Info"
@@ -140,6 +144,10 @@ Stash2Plex provides 10 tasks accessible from **Settings > Plugins > Stash2Plex**
 > **Note:** PythonDepManager is recommended for automatic dependency management. If unavailable, Stash2Plex falls back to installing dependencies via pip using Stash's Python interpreter (with `--break-system-packages` for PEP 668 compatibility on modern Linux distros). If both methods fail, the error message shows the exact pip command to run manually.
 
 ## Settings Reference
+
+The **Settings** button beside Stash2Plex in **Settings > Plugins** opens a
+window with these settings grouped into tabs, Plex sign-in, a library picker
+and path map detection. See [Settings window](docs/config.md#settings-window).
 
 ### Core Settings
 

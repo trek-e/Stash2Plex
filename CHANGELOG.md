@@ -5,6 +5,13 @@ All notable changes to Stash2Plex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Settings Window**: A **Settings** button beside Stash2Plex in Settings > Plugins opens a window with the settings grouped into tabs, showing real defaults. It can sign in with Plex, pick a server and an address Stash can reach, choose libraries from a list, and detect the path map by finding Plex's files in Stash. Stash's plain list of settings is folded away behind a button.
+- **Settings Operations**: The plugin answers the window's requests (`settings_op`: `schema`, `probe`, `libraries`, `detect_path_map`) through Stash's `runPluginOperation`, without starting the queue or worker.
+
 ## [1.6.11] - 2026-05-09
 
 ### Fixed

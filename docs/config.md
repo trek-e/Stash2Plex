@@ -6,6 +6,40 @@ This document covers every setting, its purpose, default value, and when you mig
 
 ---
 
+## Settings window
+
+Stash lists every plugin setting in one long column, and shows settings you
+haven't set as off or 0 even when their default is on. The **Settings** button
+beside Stash2Plex in **Settings > Plugins** opens a window instead:
+
+- **Tabs:** Plex, What to sync, Collections, Matching, Reconcile and Advanced.
+  Each setting shows its real value, or its default when you haven't set it.
+  Settings that depend on another (for example the sync toggles on Enable
+  Field Sync) are greyed out while it is off.
+- **Sign in with Plex:** opens plex.tv to approve Stash2Plex, then lists your
+  servers. Each server's addresses are tried *from Stash*, since that is where
+  syncing happens, and the reachable ones can be picked with one click. The
+  token saved is that server's, not your account password.
+- **Check connection:** tests the address and token in the window from Stash.
+- **Libraries to sync to:** the server's libraries with their folders, as
+  check boxes. Ticking none searches every library.
+- **Detect from Plex and Stash:** reads a few files from each chosen library,
+  finds them in Stash by file name, and suggests
+  [plex_unmatched_path_map](#plex_unmatched_path_map) rules where the paths
+  start differently. **Add** puts a rule in the path map.
+
+Nothing is stored until you click **Save**, and the window saves through
+Stash's own settings, so the plain list (still there under **All settings as a
+list**) always agrees with it.
+
+Sign-in talks to plex.tv from your browser; everything that talks to your Plex
+server goes through the plugin, using Stash's `runPluginOperation`. The window
+was built and tested on Stash v0.32; on a Stash whose plugin API lacks what it
+uses, the button doesn't appear and the plain list works as before. After
+installing or updating the plugin, reload the Stash page once so it loads.
+
+---
+
 ## Required Settings
 
 These settings have no usable defaults and must be configured before Stash2Plex will work.

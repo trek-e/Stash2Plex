@@ -47,7 +47,7 @@ jobs:
         run: |
           # This must track the exact set of paths that .github/workflows/release.yml
           # zips into Stash2Plex.zip. If that list changes, update it here too.
-          PACKAGED_PATHS="Stash2Plex.py Stash2Plex.yml requirements.txt worker/ sync_queue/ plex/ validation/ shared/ shared_lib/ hooks/ reconciliation/"
+          PACKAGED_PATHS="Stash2Plex.py Stash2Plex.yml requirements.txt worker/ sync_queue/ plex/ validation/ shared/ shared_lib/ hooks/ reconciliation/ ui/"
 
           DIFF=$(git diff --name-only origin/main origin/v1.x.x -- $PACKAGED_PATHS || true)
 
