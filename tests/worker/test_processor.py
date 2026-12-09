@@ -841,7 +841,7 @@ class TestPartialSyncFailure:
         mock_plex_item.uploadPoster.side_effect = Exception("Upload failed")
 
         # Mock _fetch_stash_image to return valid image data
-        partial_worker._fetch_stash_image = MagicMock(return_value=b'fake image data')
+        partial_worker._fetch_stash_image = MagicMock(return_value=b'\xff\xd8\xff fake jpeg data')
 
         data = {
             'path': '/test.mp4',
@@ -881,7 +881,7 @@ class TestPartialSyncFailure:
 
         # Make poster upload fail too
         mock_plex_item.uploadPoster.side_effect = Exception("Poster upload failed")
-        partial_worker._fetch_stash_image = MagicMock(return_value=b'fake image data')
+        partial_worker._fetch_stash_image = MagicMock(return_value=b'\xff\xd8\xff fake jpeg data')
 
         data = {
             'path': '/test.mp4',
@@ -945,7 +945,7 @@ class TestPartialSyncFailure:
         mock_plex_item.reload.side_effect = reload_side_effect
 
         # Mock _fetch_stash_image to return valid image data
-        partial_worker._fetch_stash_image = MagicMock(return_value=b'fake image data')
+        partial_worker._fetch_stash_image = MagicMock(return_value=b'\xff\xd8\xff fake jpeg data')
 
         data = {
             'path': '/test.mp4',
@@ -1007,7 +1007,7 @@ class TestPartialSyncFailure:
 
         # Make background upload fail
         mock_plex_item.uploadArt.side_effect = Exception("Art upload failed")
-        partial_worker._fetch_stash_image = MagicMock(return_value=b'fake image data')
+        partial_worker._fetch_stash_image = MagicMock(return_value=b'\xff\xd8\xff fake jpeg data')
 
         data = {
             'path': '/test.mp4',
@@ -1260,7 +1260,7 @@ class TestSyncToggles:
         mock_plex_item.collections = []
 
         # Mock _fetch_stash_image to verify it's not called
-        toggle_worker._fetch_stash_image = MagicMock(return_value=b'fake image data')
+        toggle_worker._fetch_stash_image = MagicMock(return_value=b'\xff\xd8\xff fake jpeg data')
 
         data = {'poster_url': 'http://stash/image.jpg'}
 
@@ -1307,7 +1307,7 @@ class TestSyncToggles:
         mock_plex_item.collections = []
 
         # Mock _fetch_stash_image to verify it's not called
-        toggle_worker._fetch_stash_image = MagicMock(return_value=b'fake image data')
+        toggle_worker._fetch_stash_image = MagicMock(return_value=b'\xff\xd8\xff fake jpeg data')
 
         data = {'background_url': 'http://stash/background.jpg'}
 
@@ -1315,6 +1315,96 @@ class TestSyncToggles:
 
         # uploadArt should not be called
         mock_plex_item.uploadArt.assert_not_called()
+
+
+class TestBackgroundIsAnImage:
+    """The Plex background must be an image: Stash's /scene/<id>/preview is a
+    video, and Plex can't decode it ("UltraBlurProcessor: Failed to decode
+    image data")."""
+
+    JPEG = b'\xff\xd8\xff\xe0 jpeg'
+    MP4 = b'\x00\x00\x00\x20ftypisom\x00\x00\x02\x00'
+
+    @pytest.fixture
+    def worker(self, mock_queue, mock_dlq, mock_config, tmp_path, mock_queue_manager):
+        from worker.processor import SyncWorker
+
+        mock_config.plex_connect_timeout = 10.0
+        mock_config.plex_read_timeout = 30.0
+        mock_config.preserve_plex_edits = False
+        mock_config.strict_matching = False
+        mock_config.dlq_retention_days = 30
+        for name in ('sync_master', 'sync_studio', 'sync_summary', 'sync_tagline', 'sync_date',
+                     'sync_performers', 'sync_tags', 'sync_poster', 'sync_background', 'sync_collection'):
+            setattr(mock_config, name, True)
+        worker = SyncWorker(queue_manager=mock_queue_manager, dlq=mock_dlq,
+                            config=mock_config, data_dir=str(tmp_path))
+        yield worker
+        worker.close()
+
+    @staticmethod
+    def _item():
+        item = MagicMock()
+        item.studio = item.title = item.summary = ""
+        item.actors, item.genres, item.collections = [], [], []
+        item.thumb = item.art = None
+        return item
+
+    def test_queued_preview_url_uses_the_screenshot(self, worker):
+        worker._fetch_stash_image = MagicMock(return_value=self.JPEG)
+        item = self._item()
+        worker._update_metadata(item, {
+            'poster_url': 'http://stash:9999/scene/7/screenshot?t=1',
+            'background_url': 'http://stash:9999/scene/7/preview',
+        })
+        fetched = [c.args[0] for c in worker._fetch_stash_image.call_args_list]
+        assert fetched == ['http://stash:9999/scene/7/screenshot?t=1'] * 2
+        item.uploadArt.assert_called_once()
+
+    def test_preview_url_without_a_screenshot_uploads_no_background(self, worker):
+        worker._fetch_stash_image = MagicMock(return_value=self.MP4)
+        item = self._item()
+        worker._update_metadata(item, {'background_url': 'http://stash:9999/scene/7/preview'})
+        worker._fetch_stash_image.assert_not_called()
+        item.uploadArt.assert_not_called()
+
+    def test_video_bytes_are_not_uploaded(self, worker):
+        worker._fetch_stash_image = MagicMock(return_value=self.MP4)
+        item = self._item()
+        result = worker._update_metadata(item, {
+            'poster_url': 'http://stash:9999/scene/7/screenshot',
+            'background_url': 'http://stash:9999/scene/7/screenshot',
+        })
+        item.uploadPoster.assert_not_called()
+        item.uploadArt.assert_not_called()
+        assert {'poster', 'background'} <= {w.field_name for w in result.warnings}
+
+
+class TestImageHelpers:
+    @pytest.mark.parametrize('data,kind', [
+        (b'\xff\xd8\xff\xdb...', 'jpeg'),
+        (b'\x89PNG\r\n\x1a\n...', 'png'),
+        (b'RIFF\x00\x00\x00\x00WEBPVP8 ', 'webp'),
+        (b'GIF89a...', 'gif'),
+        (b'\x00\x00\x00\x20ftypisom', None),
+        (b'<!DOCTYPE html><html>', None),
+        (b'', None),
+    ])
+    def test_image_kind(self, data, kind):
+        from worker.processor import image_kind
+        assert image_kind(data) == kind
+
+    @pytest.mark.parametrize('url,is_preview', [
+        ('http://stash:9999/scene/472699/preview', True),
+        ('http://stash:9999/scene/472699/preview?apikey=x', True),
+        ('http://stash:9999/scene/472699/screenshot?t=1', False),
+        ('http://stash:9999/scene/472699/webp', False),
+        ('/preview/scene/1/screenshot', False),
+        (None, False),
+    ])
+    def test_is_stash_scene_preview_url(self, url, is_preview):
+        from worker.processor import is_stash_scene_preview_url
+        assert is_stash_scene_preview_url(url) is is_preview
 
 
 class TestActiveHealthProbes:

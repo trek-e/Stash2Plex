@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Background Image**: The Plex background is now the scene's screenshot. It was taken from Stash's `paths.preview`, which is the scene's preview video (MP4), not an image: where previews hadn't been generated Stash answered 403 and the log showed `Failed to fetch image from Stash: HTTP Error 403: Forbidden (url=.../scene/<id>/preview)`, and where they had, a video was uploaded as the background. Deferred hydration already used the screenshot.
+- **Only Images Uploaded**: Poster and background bytes from Stash are checked before upload, and anything that isn't a JPEG, PNG, WebP, GIF or BMP (a video, an error page) is skipped with a warning, instead of being stored in Plex, which then logs `UltraBlurProcessor: Failed to decode image data`. Jobs queued before this fix, which carry the preview URL as their background, get the screenshot instead.
 
 ## [1.6.11] - 2026-05-09
 
