@@ -9,14 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`sync_library` Task Mode**: Sync All for the Plex libraries named in `library` (one name, a list, or comma-separated). With `plex_library` set, only libraries in it are accepted, since the worker searches only those. Meant to be started with `runPluginTask`, e.g. from a settings window.
+- **`sync_library` Task Mode**: Sync All for the Plex libraries named in `library` (one name, a list, or comma-separated). With `plex_library` set, only libraries in it are accepted, since the worker searches only those. Meant to be started with `runPluginTask`, e.g. from a settings window. Items of a list are taken whole, so a library whose name has a comma can be given as a one-item list.
 
 ### Changed
 
 - **Whole-Library Tasks Start From Plex**: Sync All Scenes, Reconcile Library (All) and Reconcile Missing Metadata Only now list the files in the configured Plex libraries (paged), translate them with `plex_unmatched_path_map`, and look up only those scenes in Stash: Stash is paged by ID under the libraries' folders for IDs and paths, then full details are fetched for the matches 100 at a time. Before, they fetched every Stash scene in one request (with stashapi, `per_page: -1`), which on a large Stash could exhaust its memory, and queued scenes Plex doesn't have. With an empty `plex_library`, every movie and show library is used, as the worker does.
 - **Reconcile Library (All) Without Per-Scene Plex Lookups**: Plex's metadata for the empty-metadata check comes from the library listing. Scenes missing from Plex are no longer looked for in this scope (every scene it checks is in Plex); the Recent and Last 7 Days scopes still look for them.
+- **Reconcile Missing Metadata Only Without the Plex Pre-Filter**: With `STASH2PLEX_RECONCILE_USE_PLEX_UNMATCHED=0`, it judges which scenes lack metadata from the library listing, instead of queueing every scene in Plex.
 - **Path Comparison for Plex-First Tasks**: Paths are compared with either slash. When the Plex or the Stash path is a Windows path (drive letter or network share), case is ignored; two Linux paths must match exactly. A Stash on Windows is searched with backslash folder filters, path-map rules narrower than a library folder are searched too, and if the folder search finds nothing the whole of Stash is searched before giving up. Library names in `plex_library` and for `sync_library` are matched ignoring case, as the worker (plexapi) does.
-- **Sync All Primes the Match Cache**: Each scene's Plex item, as found in the listing, is stored in the match cache, so the worker fetches it directly instead of searching.
+- **Sync All Primes the Match Cache**: Each scene's Plex item, as found in the listing, is stored in the match cache, so the worker fetches it directly instead of searching. Only the library that holds the file is primed: when several libraries are configured, the worker still searches the others for each scene.
 
 ### Fixed
 
