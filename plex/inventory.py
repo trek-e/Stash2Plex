@@ -84,16 +84,21 @@ def list_sections(
     if not names:
         return [s for s in found if s.type in _ITEM_TYPE and s.key]
 
-    by_title = {s.title: s for s in found}
+    # Matched ignoring case and surrounding spaces, as plexapi's
+    # library.section() (which the worker uses) does.
+    by_title = {}
+    for s in found:
+        by_title.setdefault(s.title.strip().lower(), s)
     chosen, missing = [], []
     for name in names:
-        section = by_title.get(name)
+        section = by_title.get(name.strip().lower())
         if section is None:
             missing.append(name)
         elif section.type not in _ITEM_TYPE:
             log_warn(f"Plex library '{name}' is a {section.type} library; skipping it")
         else:
-            chosen.append(section)
+            if section not in chosen:
+                chosen.append(section)
     if missing:
         log_warn(f"Libraries not found in Plex: {missing}")
     return chosen

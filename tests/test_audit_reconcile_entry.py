@@ -212,6 +212,33 @@ def test_m1_missing_metadata_starts_from_plex_unmatched_and_queues_gaps(tmp_path
     assert result.empty_metadata_count == 1
 
 
+def test_m1b_unmatched_filter_off_judges_emptiness_from_the_listing(tmp_path, monkeypatch):
+    """With STASH2PLEX_RECONCILE_USE_PLEX_UNMATCHED=0 every Plex file is
+    listed; only items whose listed metadata is empty become gaps."""
+    from plex.inventory import PlexFile
+    from reconciliation.plex_first import PlexFirstResult
+
+    monkeypatch.setenv("STASH2PLEX_RECONCILE_USE_PLEX_UNMATCHED", "0")
+    scenes = [
+        {"id": "1", "title": "S1", "studio": {"name": "Studio"}, "files": [{"path": "/media/1.mp4"}]},
+        {"id": "2", "title": "S2", "studio": {"name": "Studio"}, "files": [{"path": "/media/2.mp4"}]},
+    ]
+    listing = PlexFirstResult(
+        scenes=scenes,
+        plex_files={
+            "/media/1.mp4": [PlexFile("Movies", "/library/metadata/1", "/media/1.mp4", {})],
+            "/media/2.mp4": [PlexFile("Movies", "/library/metadata/2", "/media/2.mp4", {"studio": "Studio"})],
+        },
+        plex_file_count=2, not_in_stash=0, libraries=["Movies"],
+    )
+    engine = GapDetectionEngine(MagicMock(), MagicMock(), str(tmp_path), queue_manager=None)
+    with patch("reconciliation.plex_first.collect", return_value=listing) as collect:
+        result = engine.run(scope="missing_metadata")
+
+    assert collect.call_args.kwargs["unmatched_only"] is False
+    assert result.empty_metadata_count == 1
+
+
 # =============================================================================
 # M2: the Plex listing sends the token in a header and follows pagination
 # =============================================================================

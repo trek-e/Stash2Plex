@@ -132,3 +132,17 @@ def test_sync_library_is_not_a_management_mode():
     import inspect
     line = next(l for l in inspect.getsource(Stash2Plex.main).splitlines() if 'management_modes = {' in l)
     assert "'sync_library'" not in line
+
+
+def test_sync_library_matches_plex_library_ignoring_case():
+    with patch.object(Stash2Plex, 'config', _cfg(['adult'])), \
+         patch.object(Stash2Plex, 'handle_bulk_sync') as bulk:
+        Stash2Plex.handle_library_sync('Adult', 'S')
+    bulk.assert_called_once_with('all', 'S', libraries=['Adult'])
+
+
+def test_sync_library_list_items_are_not_split_on_commas():
+    with patch.object(Stash2Plex, 'config', _cfg([])), \
+         patch.object(Stash2Plex, 'handle_bulk_sync') as bulk:
+        Stash2Plex.handle_library_sync(['Movies, Adult'], 'S')
+    bulk.assert_called_once_with('all', 'S', libraries=['Movies, Adult'])

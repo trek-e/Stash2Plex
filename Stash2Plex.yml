@@ -203,9 +203,9 @@ settings:
     type: STRING
   reconcile_missing:
     displayName: "Detect Missing from Plex"
-    description: "Include 'missing from Plex' detection in reconciliation — scenes in Stash with no Plex match (default: true)"
+    description: "Include 'missing from Plex' detection in reconciliation — scenes in Stash with no Plex match. Only the Recent and Last 7 Days scopes look for these (default: true)"
     type: BOOLEAN
   plex_unmatched_path_map:
     displayName: "Plex Unmatched Path Map"
-    description: "Optional path prefix mapping for split-path deployments. Used by the Plex unmatched pre-filter and to translate the path used when triggering a Plex scan on PlexNotFound. Format: '/plex/prefix=>/stash/prefix; /plex2=>/stash2'"
+    description: "Optional path prefix mapping for split-path deployments. Used by Sync All Scenes, Reconcile Library (All) and Reconcile Missing Metadata Only to find Plex's files in Stash (needed whenever Plex and Stash see the files under different folders), and to translate the path used when triggering a Plex scan on PlexNotFound. Format: '/plex/prefix=>/stash/prefix; /plex2=>/stash2'"
     type: STRING
