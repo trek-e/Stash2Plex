@@ -440,6 +440,95 @@ sync_master: false
 
 ---
 
+## Collection Settings
+
+With `sync_collection` on, each scene is put in a Plex collection named after
+its studio. These settings name those collections and fill in their details.
+They do nothing when `sync_collection` is off.
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `collection_site_prefix` | string | empty | Text in front of the studio collection's name |
+| `collection_network` | boolean | `false` | Also add scenes to a collection for the studio's parent studio |
+| `collection_network_prefix` | string | empty | Text in front of the network collection's name |
+| `collection_details` | boolean | `true` | Fill in collection summary and poster from Stash |
+| `collection_text_posters` | boolean | `false` | Name poster for studios without a usable logo |
+| `collection_sort_ignore_prefix` | boolean | `false` | Sort prefixed collections by the name alone |
+
+### Prefixes
+
+A prefix tells studio collections apart from other collections, and network
+collections from studio collections. With `collection_site_prefix: Site:` and
+`collection_network_prefix: Network:`, a scene from Brazzers Exxtra goes in
+`Site: Brazzers Exxtra` and `Network: Brazzers`. A space is added after the
+prefix if it doesn't end in one.
+
+The network is the studio's **parent** studio in Stash. Studios without a
+parent get no network collection.
+
+Changing a prefix moves scenes to the newly named collections at their next
+sync. Run a full sync to move them all at once. Once empty, an old collection
+is deleted if the plugin dressed it and it shows no summary, poster or sort
+title set in Plex. Otherwise, delete it in Plex.
+
+Each scene is taken out of any collection it is in but shouldn't be, as before.
+If Stash can't be reached to look up a studio's network, the scene keeps its
+other collections until the next sync.
+
+### Summary and poster
+
+With `collection_details` on, the plugin looks up each studio in Stash once per
+run:
+
+- **Summary:** the studio's description.
+- **Poster:** the studio's logo, centred on a coloured 2:3 card. Logos Pillow
+  can't read (SVG, for example) are skipped, or replaced by a name card when
+  `collection_text_posters` is on.
+
+The plugin never replaces a summary or poster you set in Plex. It writes a
+summary only when the collection has none, and uploads a poster only when the
+collection shows Plex's tiled default. When the plugin's own poster or summary
+is still in place and the studio's logo or description changes in Stash, it
+updates them.
+
+`collection_details` is on by default. At their next sync, existing studio
+collections with no summary and Plex's tiled poster get both from Stash. Turn
+the setting off to leave collections as they are.
+
+Plex keeps a separate collection in each library, so a studio with scenes in
+two libraries has two collections, each dressed on its own. With
+`preserve_plex_edits` on, scenes keep the collections they are in, and those
+collections are still dressed.
+
+Posters need the Pillow package. The plugin installs it during task runs
+(never from hooks) while `collection_details` is on. If Pillow can't be
+installed, the plugin logs a warning and tries again a day later; meanwhile
+collections keep Plex's poster and still get their summary.
+
+Name posters use Pillow's built-in font for plain Latin names. For other
+letters (accents, Cyrillic, Chinese, Japanese and so on), they use a system
+font that has them: DejaVu, Noto, Liberation, Arial, Noto CJK or Droid Sans
+Fallback. If none is installed, that collection keeps Plex's poster. In a
+Docker image, installing `fonts-dejavu` or `fonts-noto-cjk` adds them.
+
+**What the plugin wrote** is recorded per library in `collection_art.json` in
+the plugin's data folder (`STASH_PLUGIN_DATA` if Stash sets it, otherwise
+`data` in the plugin folder). That record is how it tells its own poster and
+summary from yours. If the file is deleted, the plugin treats the posters it
+uploaded as yours and stops updating them. It picks up summaries that still
+match Stash again. An unreadable file is renamed to `collection_art.json.bad`
+and a new one is started.
+
+### Sort order
+
+Plex sorts collections by title, so prefixed collections group together:
+all `Network:` collections, then all `Site:` ones. With
+`collection_sort_ignore_prefix` on, the plugin sets each prefixed collection's
+sort title to the name alone, and `Network: Brazzers` sorts beside
+`Site: Brazzers Exxtra`. A sort title you set in Plex is kept.
+
+---
+
 ## Example Configurations
 
 ### Basic Setup (Most Users)
@@ -515,6 +604,7 @@ Stash2Plex validates your configuration on startup. Invalid settings log errors 
 | max_tags | Must be 10-500 |
 | reconcile_interval | Must be one of: never, hourly, daily, weekly |
 | reconcile_scope | Must be one of: all, 24h, 7days |
+| collection_site_prefix, collection_network_prefix | Text; one space is added after a non-empty prefix |
 
 ---
 

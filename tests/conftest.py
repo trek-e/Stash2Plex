@@ -15,6 +15,24 @@ import pytest
 from unittest.mock import Mock, MagicMock
 
 
+@pytest.fixture(autouse=True)
+def _no_stash_studio_lookups(request, monkeypatch):
+    """Keep collection syncs in unit tests from querying a real Stash.
+
+    Collection details are on by default, so any test that syncs a studio
+    would otherwise send a GraphQL request to the mock config's stash_url.
+    Tests of the lookup itself opt out with @pytest.mark.stash_graphql.
+    """
+    if request.node.get_closest_marker('stash_graphql'):
+        return
+    from worker.studio_collections import StashStudioLookup
+
+    def offline(self, query, variables):
+        raise RuntimeError('Stash GraphQL is offline in unit tests')
+
+    monkeypatch.setattr(StashStudioLookup, '_graphql', offline)
+
+
 # =============================================================================
 # Plex API Mock Fixtures
 # =============================================================================

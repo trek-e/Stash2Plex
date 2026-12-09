@@ -159,6 +159,9 @@ class SyncWorker:
         self._library_cache: Optional['PlexCache'] = None
         self._match_cache: Optional['MatchCache'] = None
 
+        # Studio/network collection naming and artwork (lazy, see _get_studio_collections)
+        self._studio_collections = None
+
         # Initialize stats tracking
         self._stats = SyncStats()
         if data_dir is not None:
@@ -386,6 +389,12 @@ class SyncWorker:
 
     def close(self) -> None:
         """Close caches and Plex client session to release resources."""
+        if self._studio_collections is not None:
+            try:
+                self._studio_collections.flush()
+            except Exception as e:
+                log_debug(f"Error saving collection records: {e}")
+
         if self._library_cache is not None:
             try:
                 self._library_cache.close()
@@ -1388,7 +1397,7 @@ class SyncWorker:
                 if _dbg:
                     log_info(f"[DEBUG] HIGH confidence match: {plex_item.title}")
                 _t = _time.perf_counter()
-                self._update_metadata(plex_item, data)
+                self._update_metadata(plex_item, data, scene_id=scene_id)
                 _mark('update_metadata', _t)
                 # Write to match_cache AFTER metadata update succeeds.
                 # This ensures the cache only records items that have been
@@ -1424,7 +1433,7 @@ class SyncWorker:
                         f"Other candidates: {obfuscated_paths[1:]}"
                     )
                     _t = _time.perf_counter()
-                    self._update_metadata(plex_item, data)
+                    self._update_metadata(plex_item, data, scene_id=scene_id)
                     _mark('update_metadata', _t)
 
             # Update sync timestamp after successful sync
@@ -1546,7 +1555,7 @@ class SyncWorker:
             log_info(success_log)
             result.add_success(field)
 
-    def _update_metadata(self, plex_item, data: dict):
+    def _update_metadata(self, plex_item, data: dict, scene_id=None):
         """
         Update Plex item metadata from sync job data with granular error handling.
 
@@ -1561,6 +1570,8 @@ class SyncWorker:
         Args:
             plex_item: Plex Video item to update
             data: Dict containing metadata fields (title, studio, details, etc.)
+            scene_id: Stash scene id, used to look up the studio when its
+                cleaned-up name no longer matches Stash's
 
         Returns:
             PartialSyncResult tracking which fields succeeded and which had warnings
@@ -1625,7 +1636,7 @@ class SyncWorker:
             _needs_reload |= self._sync_tags(plex_item, data, result, _dbg, _pending_verifications)
 
         if getattr(self.config, 'sync_collection', True) and 'studio' in data:
-            _needs_reload |= self._sync_collection(plex_item, data, result)
+            _needs_reload |= self._sync_collection(plex_item, data, result, scene_id=scene_id)
 
         if 'rating100' in data and data['rating100'] is not None and getattr(self.config, 'sync_master', True):
             plex_rating = round(data['rating100'] / 10.0, 1)
@@ -1963,12 +1974,27 @@ class SyncWorker:
             result.add_warning('tags', e)
             return False
 
-    def _sync_collection(self, plex_item, data: dict, result) -> bool:
-        """Add item to studio-based Plex collection. Returns True if reload needed.
+    def _get_studio_collections(self):
+        """The StudioCollections helper, created on first use."""
+        if self._studio_collections is None:
+            from worker.studio_collections import StudioCollections
+            self._studio_collections = StudioCollections(
+                self.config, self.data_dir, self._fetch_stash_image)
+        return self._studio_collections
+
+    def _sync_collection(self, plex_item, data: dict, result, scene_id=None) -> bool:
+        """Put the item in its studio (and optionally network) collections.
+
+        Returns True if reload needed.
 
         LOCKED: If 'studio' key exists with empty/None, clear the collection
         field (mirrors _sync_performers/_sync_tags "key present but empty =
         clear" contract). Called only when 'studio' is present in data.
+
+        Collection names compare case-insensitively, as Plex's tags do. After
+        the item is placed, the collections' summary and poster are filled in
+        from Stash (see worker/studio_collections.py), and collections the
+        plugin manages that the item's removal left empty are deleted.
         """
         current_collections_raw = getattr(plex_item, 'collections', None)
         current_collections = (
@@ -1978,7 +2004,17 @@ class SyncWorker:
         )
 
         if self.config.preserve_plex_edits and current_collections:
+            # Membership is left as it is, but the collections the item is
+            # already in that the plugin would put it in still get dressed.
             log_trace("Preserving existing Plex collection (preserve_plex_edits=True)")
+            studio = data.get('studio')
+            if studio:
+                try:
+                    collections = self._get_studio_collections()
+                    plan = collections.plan(studio, scene_id=scene_id)
+                    collections.dress(plex_item, plan.only(current_collections))
+                except Exception as e:
+                    log_warn(f" Failed to set collection details: {e}")
             return False
 
         studio = data.get('studio')
@@ -1990,29 +2026,55 @@ class SyncWorker:
                 plex_item.edit(**clear_edits)
                 log_debug("Clearing collection (Stash studio is empty)")
                 result.add_success('collection')
-                return True
             except Exception as e:
                 log_warn(f" Failed to clear collection: {e}")
                 result.add_warning('collection', e)
                 return False
+            self._tidy_collections(plex_item, current_collections)
+            return True
 
+        collections = self._get_studio_collections()
         try:
-            desired = [studio]
-            removed = [c for c in current_collections if c not in desired] if not self.config.preserve_plex_edits else []
-            if studio not in current_collections or removed:
+            plan = collections.plan(studio, scene_id=scene_id)
+            desired = list(plan.names)
+            desired_keys = {name.casefold() for name in desired}
+            current_keys = {name.casefold() for name in current_collections}
+            # An incomplete plan (studio not found in Stash) doesn't know the
+            # network collection, so leave the item's other collections alone.
+            removed = (
+                [c for c in current_collections if c.casefold() not in desired_keys]
+                if plan.complete else []
+            )
+            missing = [name for name in desired if name.casefold() not in current_keys]
+            needs_reload = False
+            if missing or removed:
                 coll_edits = {f'collection[{i}].tag.tag': name for i, name in enumerate(desired)}
                 if removed:
                     coll_edits['collection[].tag.tag-'] = ','.join(removed)
                 coll_edits['collection.locked'] = 1
                 plex_item.edit(**coll_edits)
-                log_debug(f"Added to collection: {studio}")
-                result.add_success('collection')
-                return True
+                log_debug(f"Added to collection: {', '.join(desired)}")
+                needs_reload = True
             else:
-                log_trace(f"Already in collection: {studio}")
-                result.add_success('collection')
-                return False
+                log_trace(f"Already in collection: {', '.join(desired)}")
+            result.add_success('collection')
         except Exception as e:
             log_warn(f" Failed to add to collection: {e}")
             result.add_warning('collection', e)
             return False
+
+        try:
+            collections.dress(plex_item, plan)
+        except Exception as e:
+            log_warn(f" Failed to set collection details: {e}")
+        self._tidy_collections(plex_item, removed)
+        return needs_reload
+
+    def _tidy_collections(self, plex_item, removed: list) -> None:
+        """Delete plugin-managed collections the item's removal left empty."""
+        if not removed:
+            return
+        try:
+            self._get_studio_collections().remove_if_empty(plex_item, removed)
+        except Exception as e:
+            log_debug(f"Collection tidy-up failed (non-fatal): {e}")

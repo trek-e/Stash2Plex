@@ -5,6 +5,23 @@ All notable changes to Stash2Plex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Network Collections**: `collection_network` also adds scenes to a collection named after their studio's parent studio.
+- **Collection Prefixes**: `collection_site_prefix` and `collection_network_prefix` name collections like `Site: Brazzers Exxtra` and `Network: Brazzers`. Both default to empty, so existing studio collections keep their names.
+- **Collection Summary and Poster**: `collection_details` fills in studio and network collections' summary from the studio's description and poster from its logo, padded to 2:3, in every library that has the collection. It never replaces a summary, poster or sort title set in Plex. `collection_text_posters` gives studios without a usable logo a poster with their name on it.
+- **Collection Sort Titles**: `collection_sort_ignore_prefix` sorts prefixed collections by the studio name alone.
+- **Optional Pillow Dependency**: Task runs install Pillow when `collection_details` is on (hooks never do). A failed install is retried once a day. Without Pillow, collections keep Plex's poster.
+
+### Changed
+
+- **Collection Details On by Default**: `collection_details` is on unless turned off, so existing studio collections get a summary and poster from Stash at their next sync. Only collections with no summary and Plex's tiled poster are changed. Turn the setting off to keep them as they are.
+- **Collection Matching**: Collection names are compared case-insensitively, as Plex compares them.
+- **Empty Collections**: A collection the plugin dressed is deleted once a sync leaves it empty, unless it shows a summary, poster or sort title set in Plex.
+- **Preserve Plex Edits**: With `preserve_plex_edits` on, scenes still keep their collections, and those collections now get their summary and poster filled in too.
+
 ## [1.6.11] - 2026-05-09
 
 ### Fixed

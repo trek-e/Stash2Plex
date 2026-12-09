@@ -140,6 +140,35 @@ class Stash2PlexConfig(BaseModel):
         default=True,
         description="Add items to Plex collection based on studio name"
     )
+    collection_site_prefix: str = Field(
+        default="",
+        description="Text put in front of the studio collection's name, e.g. 'Site: '. "
+                    "Empty (default) keeps the plain studio name."
+    )
+    collection_network: bool = Field(
+        default=False,
+        description="Also add items to a collection named after the studio's parent "
+                    "studio (its network)"
+    )
+    collection_network_prefix: str = Field(
+        default="",
+        description="Text put in front of the network collection's name, e.g. 'Network: '"
+    )
+    collection_details: bool = Field(
+        default=True,
+        description="Set the summary and poster of the studio and network collections "
+                    "from the studio's details and logo in Stash"
+    )
+    collection_text_posters: bool = Field(
+        default=False,
+        description="When a studio has no usable logo, give its collection a poster "
+                    "with the name written on it instead of Plex's tiled one"
+    )
+    collection_sort_ignore_prefix: bool = Field(
+        default=False,
+        description="Sort prefixed collections by the name without the prefix, so "
+                    "'Site: Brazzers' sorts under B"
+    )
 
     # Plex library scan trigger
     trigger_plex_scan: bool = Field(
@@ -282,12 +311,28 @@ class Stash2PlexConfig(BaseModel):
                 return normalized
         raise ValueError(f"reconcile_scope must be one of {valid}, got: {v}")
 
+    @field_validator('collection_site_prefix', 'collection_network_prefix', mode='before')
+    @classmethod
+    def validate_prefix(cls, v):
+        """Blank means no prefix; otherwise end the prefix with exactly one space.
+
+        Stash's settings box makes a trailing space easy to lose, so 'Site:' and
+        'Site: ' both give 'Site: Brazzers'.
+        """
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Expected text, got {type(v).__name__}")
+        v = v.strip()
+        return f"{v} " if v else ""
+
     @field_validator(
         'strict_matching', 'preserve_plex_edits',
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline',
         'sync_date', 'sync_performers', 'sync_tags', 'sync_poster',
         'sync_background', 'sync_collection', 'trigger_plex_scan',
-        'skip_not_found',
+        'skip_not_found', 'collection_network', 'collection_details',
+        'collection_text_posters', 'collection_sort_ignore_prefix',
         'debug_logging', 'obfuscate_paths', 'reconcile_missing',
         mode='before'
     )
@@ -347,6 +392,15 @@ class Stash2PlexConfig(BaseModel):
             log_info(f"Field sync: enabled except {toggles_off}")
         else:
             log_info("Field sync: all fields enabled")
+        if self.sync_master and self.sync_collection:
+            log_info(
+                f"Collections: site_prefix={self.collection_site_prefix!r}, "
+                f"network={self.collection_network}, "
+                f"network_prefix={self.collection_network_prefix!r}, "
+                f"details={self.collection_details}, "
+                f"text_posters={self.collection_text_posters}, "
+                f"sort_ignore_prefix={self.collection_sort_ignore_prefix}"
+            )
 
 
 def accepted_setting_names() -> set[str]:
