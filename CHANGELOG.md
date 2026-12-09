@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Settings Window**: A **Settings** button beside Stash2Plex in Settings > Plugins opens a window with the settings grouped into tabs, showing real defaults. It can sign in with Plex, pick a server and an address Stash can reach, choose libraries from a list, and detect the path map by finding Plex's files in Stash. Stash's plain list of settings is folded away behind a button.
 - **Settings Operations**: The plugin answers the window's requests (`settings_op`: `schema`, `probe`, `libraries`, `detect_path_map`) through Stash's `runPluginOperation`, without starting the queue or worker.
+- **Sync a Library Now**: In the settings window, each movie or show library the plugin searches has a **Sync now** button, which runs Sync All for that library alone as a background job. It waits until changes in the window are saved, since the job uses the saved settings.
 - **`sync_library` Task Mode**: Sync All for the Plex libraries named in `library` (one name, a list, or comma-separated). With `plex_library` set, only libraries in it are accepted, since the worker searches only those. Meant to be started with `runPluginTask`, e.g. from a settings window.
 
 ### Changed

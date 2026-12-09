@@ -102,6 +102,15 @@
       });
   }
 
+  // Starts the plugin as a background job (shown in Stash's job list).
+  function runTask(description, args) {
+    return graphql(
+      'mutation ($id: ID!, $desc: String, $args: Map) {' +
+      ' runPluginTask(plugin_id: $id, description: $desc, args_map: $args) }',
+      { id: PLUGIN_ID, desc: description, args: args }
+    ).then(function (data) { return data.runPluginTask; });
+  }
+
   // Runs one of plex/settings_ops.py's operations in the plugin.
   function runOp(op, args) {
     var input = Object.assign({}, args || {}, { settings_op: op });
@@ -419,10 +428,40 @@
   // Libraries
   // ---------------------------------------------------------------------------
 
+  // Library types the plugin syncs (movies, and a show library's episodes).
+  var SYNCABLE = { movie: true, show: true };
+
+  // "Sync now" beside a library: Sync All for that library alone. The job
+  // runs with the saved settings, so it waits until changes are saved, and
+  // it is offered only for libraries the worker searches (those ticked, or
+  // all of them when none are).
+  function SyncLibraryButton(props) {
+    var Toast = api.hooks.useToast ? api.hooks.useToast() : null;
+    var s = useState(false), busy = s[0], setBusy = s[1];
+    var title = props.title;
+    function go() {
+      if (!window.confirm('Sync every scene in the Plex library "' + title + '" to Plex now?\n\n' +
+        'It runs in the background; progress is in the job list and the log.')) return;
+      setBusy(true);
+      runTask('Stash2Plex: sync library ' + title, { mode: 'sync_library', library: title })
+        .then(function () { if (Toast) Toast.success('Syncing the Plex library "' + title + '". Progress is in the job list and the log.'); })
+        .catch(function (e) { if (Toast) Toast.error(e); else window.alert(errorText(e)); })
+        .then(function () { setBusy(false); });
+    }
+    return h(B.Button, {
+      size: 'sm', variant: 'link', className: 's2p-sync-library',
+      disabled: busy || props.unsaved,
+      title: props.unsaved ? 'Save your changes first: the sync uses the saved settings'
+        : 'Queue every scene in this library for Plex',
+      onClick: go,
+    }, busy ? 'Starting…' : 'Sync now');
+  }
+
   function LibraryPicker(props) {
     var url = props.value('plex_url');
     var token = props.value('plex_token');
     var chosen = splitList(props.value('plex_library'));
+    var savedChosen = splitList(props.saved.plex_library);
     var state = useState({});  // {busy, error, libraries}
 
     function load() {
@@ -453,12 +492,17 @@
       libs ? h('div', { className: 's2p-library-list' },
         libs.map(function (lib) {
           var on = chosen.some(function (c) { return c.toLowerCase() === lib.title.toLowerCase(); });
-          return h(B.Form.Check, {
-            key: lib.key, type: 'checkbox', id: 's2p-lib-' + lib.key, checked: on,
-            onChange: function (e) { toggle(lib.title, e.target.checked); },
-            label: h('span', { title: lib.locations.join('\n') }, lib.title, ' ',
-              h('small', { className: 'text-muted' }, lib.type + folderSummary(lib.locations))),
-          });
+          // Matches the plugin's check, which compares names exactly.
+          var searched = !savedChosen.length || savedChosen.indexOf(lib.title) >= 0;
+          return h('div', { key: lib.key, className: 's2p-library' },
+            h(B.Form.Check, {
+              type: 'checkbox', id: 's2p-lib-' + lib.key, checked: on,
+              onChange: function (e) { toggle(lib.title, e.target.checked); },
+              label: h('span', { title: lib.locations.join('\n') }, lib.title, ' ',
+                h('small', { className: 'text-muted' }, lib.type + folderSummary(lib.locations))),
+            }),
+            SYNCABLE[lib.type] && searched
+              ? h(SyncLibraryButton, { title: lib.title, unsaved: props.unsaved }) : null);
         })) : null,
       libs && !chosen.length ? h(Help, null, 'None ticked: every library on the server is searched.') : null,
       missing.length ? h('div', { className: 'text-warning' }, 'Not on this server: ' + missing.join(', ')) : null);
@@ -573,7 +617,7 @@
       });
     }
 
-    var common = { value: value, set: set };
+    var common = { value: value, set: set, saved: saved, unsaved: changed.length > 0 };
 
     function tabBody(t) {
       if (t.key !== 'plex') return t.names.map(function (n) { return field(n); });
