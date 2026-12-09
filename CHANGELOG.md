@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Full Path Matching** (on by default, so this changes behaviour on upgrade): filename matches are narrowed to the Plex item whose full path is the Stash file, translated through `plex_unmatched_path_map`. A same-named file in another folder no longer wins when the right file is in Plex too, a remembered match to such a file is redone, and an ambiguous filename match resolves when one candidate has the exact path. When Plex's paths are under a different top folder and no path map translates them, matching stays by file name.
+- **Full Path Matching** (on by default, so this changes behaviour on upgrade): filename matches are narrowed to the Plex item whose full path is the Stash file, translated through `plex_unmatched_path_map`. A same-named file in another folder no longer wins when the right file is in Plex too, a remembered match to such a file is redone, and an ambiguous filename match resolves when one candidate has the exact path. When Plex's paths are under a different top folder and no path map translates them, matching stays by file name, and the log suggests the path map rule to add.
 - **Same File in Several Libraries**: when the same file is in several configured libraries, each copy is updated. Before, the scene was skipped as a low-confidence match, so scenes that never synced may now sync.
 - **Reconciliation** uses the same matching: it looks in every library and prefers the exact file.
 - **Plex Path Map**: `plex_unmatched_path_map` (now shown as "Plex Path Map") is also used for full path matching, where every rule whose Stash prefix fits is tried, so one Stash prefix can map to several Plex prefixes.

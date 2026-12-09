@@ -144,6 +144,72 @@ def paths_comparable(plex_paths, expected_paths: set) -> bool:
     return any(_first_segment(_normalize_path(p)) in roots for p in plex_paths)
 
 
+def suggest_path_map(stash_path: str, plex_path: str) -> Optional[str]:
+    """A plex_unmatched_path_map rule that would turn stash_path into plex_path.
+
+    The two paths must end in the same file name and at least one folder,
+    compared case-insensitively; what comes before that shared tail is the
+    Plex and Stash prefix. When that would leave Stash's prefix empty (Stash
+    '/media2/...', Plex '/mnt/media2/...'), the top shared folder goes in the
+    prefixes instead, since a path map can't map the root. Returns None when
+    they share too little to tell where the mounts differ, or when they are
+    already the same path.
+    """
+    stash_parts = stash_path.replace('\\', '/').rstrip('/').split('/')
+    plex_parts = plex_path.replace('\\', '/').rstrip('/').split('/')
+    shared = 0
+    while (shared < min(len(stash_parts), len(plex_parts))
+           and stash_parts[-1 - shared].casefold() == plex_parts[-1 - shared].casefold()):
+        shared += 1
+    # Leave at least one folder (or drive) of Stash's path for its prefix.
+    while shared > 0 and not any(stash_parts[:-shared]):
+        shared -= 1
+    # The file name plus at least one folder must still be shared.
+    if shared < 2:
+        return None
+    stash_prefix = '/'.join(stash_parts[:-shared])
+    plex_prefix = '/'.join(plex_parts[:-shared]) or '/'
+    if not stash_prefix or stash_prefix.casefold() == plex_prefix.casefold():
+        return None
+    return f"{plex_prefix}=>{stash_prefix}"
+
+
+# Path map hints already logged by this process, so each is logged once,
+# and only the first few: one is usually enough to show what is wrong.
+_path_map_hints: set = set()
+_MAX_PATH_MAP_HINTS = 3
+
+
+def _hint_path_map(stash_path: str, plex_paths: list) -> None:
+    """Say once how to let full-path matching compare Stash and Plex paths."""
+    from validation.obfuscation import obfuscate_path
+    rules = [r for r in (suggest_path_map(stash_path, p) for p in plex_paths) if r]
+    # The rule from the Plex path sharing the longest tail is the likeliest.
+    rule = min(rules, key=len) if rules else None
+    key = rule or _first_segment(_normalize_path(stash_path))
+    if key in _path_map_hints or len(_path_map_hints) >= _MAX_PATH_MAP_HINTS:
+        return
+    _path_map_hints.add(key)
+    if rule:
+        plex_prefix, stash_prefix = rule.split('=>', 1)
+        log_info(
+            f"Full-path matching can't compare paths: Stash has this file under "
+            f"'{obfuscate_path(stash_prefix)}', Plex under '{obfuscate_path(plex_prefix)}'. "
+            f"Add '{obfuscate_path(plex_prefix)}=>{obfuscate_path(stash_prefix)}' to the Plex "
+            f"Path Map setting (plex_unmatched_path_map) so same-named files in different "
+            f"folders are told apart. Matching by file name until then."
+        )
+    else:
+        root = '/' + stash_path.replace('\\', '/').lstrip('/').split('/', 1)[0]
+        log_info(
+            f"Full-path matching can't compare paths: Stash's start with "
+            f"'{obfuscate_path(root)}' and no Plex path does. If Plex "
+            f"mounts your media somewhere else, set the Plex Path Map setting "
+            f"(plex_unmatched_path_map), e.g. '/plex/prefix=>/stash/prefix'. "
+            f"Matching by file name until then."
+        )
+
+
 def expected_plex_paths(stash_path: str, path_mappings: Optional[list] = None) -> set:
     """Normalized Plex-side paths that a Stash file could have.
 
@@ -490,7 +556,10 @@ def find_plex_items_with_confidence(
     if candidates and full_path_matching:
         expected = expected_plex_paths(stash_path, path_mappings)
         exact = [c for c in candidates if item_matches_path(c, expected)]
-        comparable = paths_comparable([p for c in candidates for p in _item_paths(c)], expected)
+        candidate_paths = [p for c in candidates for p in _item_paths(c)]
+        comparable = paths_comparable(candidate_paths, expected)
+        if candidate_paths and not comparable:
+            _hint_path_map(stash_path, candidate_paths)
         if not exact and not scanned_all and comparable:
             if debug_logging:
                 log_info("[DEBUG] No exact path among title matches, scanning library for exact path")

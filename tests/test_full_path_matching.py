@@ -238,6 +238,86 @@ class TestMatcherFullPath:
         assert item is wrong
 
 
+class TestPathMapHint:
+
+    @pytest.fixture(autouse=True)
+    def _fresh_hints(self, monkeypatch):
+        from plex import matcher
+        monkeypatch.setattr(matcher, '_path_map_hints', set())
+
+    @pytest.mark.parametrize('stash, plex, rule', [
+        ('/data/Site/Kink/a.mp4', '/mnt/media1/Site/Kink/a.mp4', '/mnt/media1=>/data'),
+        ('/data/site/kink/A.mp4', '/mnt/p/Site/Kink/a.mp4', '/mnt/p=>/data'),
+        ('/data/x/a.mp4', 'D:\\Media\\x\\a.mp4', 'D:/Media=>/data'),
+        ('/data/x/a.mp4', '/x/a.mp4', '/=>/data'),
+        ('/media2/Site/x/a.mp4', '/mnt/media2/Site/x/a.mp4', '/mnt/media2=>/media2'),
+        ('media/x/a.mp4', '/mnt/media/x/a.mp4', '/mnt/media=>media'),
+        ('C:\\Media\\x\\a.mp4', '/mnt/m/x/a.mp4', '/mnt/m=>C:/Media'),
+    ])
+    def test_suggests_the_differing_prefixes(self, stash, plex, rule):
+        from plex.matcher import suggest_path_map
+        assert suggest_path_map(stash, plex) == rule
+
+    @pytest.mark.parametrize('stash, plex', [
+        ('/data/one/a.mp4', '/mnt/two/a.mp4'),      # only the file name is shared
+        ('/data/x/a.mp4', '/data/x/a.mp4'),         # already the same path
+        ('/x/a.mp4', '/mnt/x/a.mp4'),               # only the file name left after the prefix
+        ('/data/x/a.mp4', '/data/x/b.mp4'),
+    ])
+    def test_no_suggestion(self, stash, plex):
+        from plex.matcher import suggest_path_map
+        assert suggest_path_map(stash, plex) is None
+
+    def test_unmapped_paths_log_the_rule_once(self):
+        library = make_library(search_results=[make_item('/mnt/p/site/scene.mp4')])
+        with patch('plex.matcher.log_info') as info:
+            find_plex_items_with_confidence(library, '/data/site/scene.mp4')
+            find_plex_items_with_confidence(library, '/data/site/scene.mp4')
+        hints = [c.args[0] for c in info.call_args_list if 'Path Map' in c.args[0]]
+        assert len(hints) == 1 and "'/mnt/p=>/data'" in hints[0]
+
+    def test_rule_from_the_closest_path_is_used(self):
+        library = make_library(search_results=[
+            make_item('/mnt/p/other/scene.mp4'), make_item('/mnt/p/site/scene.mp4')])
+        with patch('plex.matcher.log_info') as info:
+            find_plex_items_with_confidence(library, '/data/site/scene.mp4')
+        hints = [c.args[0] for c in info.call_args_list if 'Path Map' in c.args[0]]
+        assert len(hints) == 1 and "'/mnt/p=>/data'" in hints[0]
+
+    def test_generic_hint_without_a_shared_folder(self):
+        library = make_library(search_results=[make_item('/mnt/p/other/scene.mp4')])
+        with patch('plex.matcher.log_info') as info:
+            find_plex_items_with_confidence(library, '/data/site/scene.mp4')
+        hints = [c.args[0] for c in info.call_args_list if 'Path Map' in c.args[0]]
+        assert len(hints) == 1 and "'/data'" in hints[0] and '/plex/prefix=>/stash/prefix' in hints[0]
+
+    def test_hints_are_capped(self):
+        from plex import matcher
+        with patch('plex.matcher.log_info') as info:
+            for n in range(6):
+                library = make_library(search_results=[make_item(f'/mnt/p{n}/site/scene.mp4')])
+                find_plex_items_with_confidence(library, '/data/site/scene.mp4')
+        hints = [c.args[0] for c in info.call_args_list if 'Path Map' in c.args[0]]
+        assert len(hints) == matcher._MAX_PATH_MAP_HINTS
+
+    @pytest.mark.parametrize('mapping, flag', [('/mnt/p=>/data', True), ('', False)])
+    def test_no_hint_when_paths_compare_or_the_flag_is_off(self, mapping, flag):
+        library = make_library(search_results=[make_item('/mnt/p/site/scene.mp4')])
+        with patch('plex.matcher.log_info') as info:
+            find_plex_items_with_confidence(library, '/data/site/scene.mp4',
+                                            path_mappings=parse_prefix_mappings(mapping),
+                                            full_path_matching=flag)
+        assert not [c for c in info.call_args_list if 'Path Map' in c.args[0]]
+
+    def test_hint_paths_are_obfuscated(self):
+        library = make_library(search_results=[make_item('/mnt/p/site/scene.mp4')])
+        with patch('plex.matcher.log_info') as info, \
+                patch('validation.obfuscation.obfuscate_path', side_effect=lambda p: f'<{p}>'):
+            find_plex_items_with_confidence(library, '/data/site/scene.mp4')
+        hint = [c.args[0] for c in info.call_args_list if 'Path Map' in c.args[0]][0]
+        assert "'</mnt/p>=></data>'" in hint
+
+
 class TestMatchCacheHitPathCheck:
 
     def _match_cache(self, key='/library/metadata/1'):

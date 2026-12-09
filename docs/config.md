@@ -126,7 +126,7 @@ These settings have no usable defaults and must be configured before Stash2Plex 
   - A remembered match that turns out to be a same-named file in another folder is dropped and the scene is matched again.
   - When the same file is in several configured libraries, each copy is updated instead of the match being treated as ambiguous.
   - If no item has the exact path, matching falls back to file name, as before.
-  - Paths can only be compared when Plex's paths and the expected ones start with the same top folder (`/data/...` and `/data/...`, or `/mnt/...` after translation). If Plex mounts your media somewhere else and no path map says where, matching is by file name, as before, and no extra library searches are made.
+  - Paths can only be compared when Plex's paths and the expected ones start with the same top folder (`/data/...` and `/data/...`, or `/mnt/...` after translation). If Plex mounts your media somewhere else and no path map says where, matching is by file name, as before, and no extra library searches are made. The log then says so once, with the path map rule to add when it can work one out from the two paths (for example `/mnt/media=>/data`).
 - **When false:** Match by file name only (the behaviour before this setting existed). Same-named files in different folders count as ambiguous matches.
 
 **Recommendation:** Keep `true`. Set `plex_unmatched_path_map` too if Plex and Stash mount your media at different paths.
