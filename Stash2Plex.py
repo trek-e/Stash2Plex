@@ -1752,7 +1752,10 @@ def handle_scene_sync(raw_ids, stash):
             continue
         job_data = extract_scene_metadata(scene)
         job_data['path'] = file_path
-        result = queue_manager.try_enqueue(int(scene_id), "metadata", job_data)
+        # Not deduplicated against recently completed syncs: the user asked
+        # for these scenes again, so a sync in the last week doesn't count.
+        result = queue_manager.try_enqueue(
+            int(scene_id), "metadata", job_data, dedup_recently_completed=False)
         if result.enqueued:
             queued += 1
         else:
@@ -1944,10 +1947,18 @@ def main():
         _data_dir_for_guard = get_plugin_data_dir()
         _process_guard = ProcessGuard(_data_dir_for_guard)
         if not _process_guard.acquire():
-            log_trace(
-                f"Process concurrency cap reached ({_process_guard.max_processes}) — "
-                "exiting; existing process(es) will drain the queue"
-            )
+            msg = (f"Process concurrency cap reached ({_process_guard.max_processes}) — "
+                   "exiting; existing process(es) will drain the queue")
+            if is_hook:
+                log_trace(msg)
+            else:
+                # A task the user started (a button or Plugin Tasks) did
+                # nothing: say so where they will look.
+                mode = args.get('mode', '') if isinstance(args, dict) else ''
+                log_warn(
+                    f"Task '{mode}' not run: {_process_guard.max_processes} Stash2Plex "
+                    "processes are already running (the limit); try again when they finish"
+                )
             print(json.dumps({"output": "ok"}))
             return
         log_trace(f"Process slot {_process_guard._held_slot} acquired (pid={os.getpid()})")

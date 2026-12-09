@@ -218,3 +218,64 @@ class TestDispatch:
         src = inspect.getsource(Stash2Plex.main)
         line = next(l for l in src.splitlines() if 'management_modes = {' in l)
         assert "'sync_scenes'" not in line
+
+
+class TestSyncAgainAfterARecentSync:
+    """The button must queue a scene even when it was synced in the last
+    week; try_enqueue skips those by default."""
+
+    def test_scene_completed_recently_is_queued_again(self, real_queue_manager):
+        stash = FakeStash([_scene(1)])
+        with patch.object(Stash2Plex, 'queue_manager', real_queue_manager), \
+             patch.object(Stash2Plex, 'log_info') as log_info:
+            handle_scene_sync([1], stash)
+            job = real_queue_manager.get_pending(timeout=1)
+            assert job and job['scene_id'] == 1
+            real_queue_manager.ack(job)          # synced
+            handle_scene_sync([1], stash)        # clicked again
+
+        assert 'queued 1 scene' in [c.args[0] for c in log_info.call_args_list][-1]
+        again = real_queue_manager.get_pending(timeout=1)
+        assert again and again['scene_id'] == 1
+
+    def test_scene_still_pending_is_not_queued_twice(self, real_queue_manager):
+        stash = FakeStash([_scene(1)])
+        with patch.object(Stash2Plex, 'queue_manager', real_queue_manager), \
+             patch.object(Stash2Plex, 'log_info') as log_info:
+            handle_scene_sync([1], stash)
+            handle_scene_sync([1], stash)
+        assert '1 already in queue' in log_info.call_args_list[-1].args[0]
+
+
+class TestProcessCapWarning:
+    """When the process cap is reached, a task the user started says so;
+    hooks stay quiet as before."""
+
+    def _run_main(self, tmp_path, payload, capsys):
+        import io, json
+        guard = MagicMock()
+        guard.acquire.return_value = False
+        guard.max_processes = 5
+        with patch('sys.stdin', io.StringIO(json.dumps(payload))), \
+             patch('sync_queue.process_guard.ProcessGuard', return_value=guard), \
+             patch.object(Stash2Plex, 'get_plugin_data_dir', return_value=str(tmp_path)), \
+             patch.object(Stash2Plex, 'get_stash_interface', return_value=MagicMock()), \
+             patch.object(Stash2Plex, 'log_warn') as log_warn, \
+             patch.object(Stash2Plex, 'log_trace') as log_trace:
+            Stash2Plex.main()
+        out = capsys.readouterr().out
+        return log_warn, log_trace, out
+
+    def test_task_warns(self, tmp_path, capsys):
+        log_warn, _, out = self._run_main(
+            tmp_path, {'args': {'mode': 'sync_scenes', 'scene_ids': ['1']}, 'server_connection': {}}, capsys)
+        assert "Task 'sync_scenes' not run" in log_warn.call_args.args[0]
+        assert '"output": "ok"' in out
+
+    def test_hook_stays_at_trace(self, tmp_path, capsys):
+        payload = {'args': {'hookContext': {'type': 'Scene.Update.Post', 'id': 1,
+                                            'input': {'stash_ids': []}}},
+                   'server_connection': {}}
+        log_warn, log_trace, _ = self._run_main(tmp_path, payload, capsys)
+        log_warn.assert_not_called()
+        assert any('concurrency cap' in c.args[0] for c in log_trace.call_args_list)
