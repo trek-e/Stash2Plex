@@ -330,6 +330,22 @@ class TestM13SceneExtractorGuards:
         assert result["tags"] == ["Tag2"]
         assert "poster_url" not in result
 
+    def test_background_is_the_screenshot_not_the_preview_video(self):
+        """paths.preview is an MP4 clip (403 when not generated), never an image."""
+        result = extract_scene_metadata({
+            "paths": {
+                "screenshot": "http://stash/scene/1/screenshot?t=1",
+                "preview": "http://stash/scene/1/preview",
+            },
+        })
+        assert result["poster_url"] == "http://stash/scene/1/screenshot?t=1"
+        assert result["background_url"] == "http://stash/scene/1/screenshot?t=1"
+
+    def test_no_background_from_a_preview_alone(self):
+        result = extract_scene_metadata({"paths": {"preview": "http://stash/scene/1/preview"}})
+        assert "poster_url" not in result
+        assert "background_url" not in result
+
     @pytest.mark.parametrize(
         "files,expected",
         [

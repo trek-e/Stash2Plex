@@ -5,6 +5,12 @@ All notable changes to Stash2Plex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Background Image**: The Plex background is now the scene's screenshot. It was taken from Stash's `paths.preview`, which is the scene's preview video (MP4), not an image: where previews hadn't been generated Stash answered 403 and the log showed `Failed to fetch image from Stash: HTTP Error 403: Forbidden (url=.../scene/<id>/preview)`, and where they had, a video was uploaded as the background. Deferred hydration already used the screenshot.
+
 ## [1.6.11] - 2026-05-09
 
 ### Fixed

@@ -414,7 +414,8 @@ def test_job_data_builder_extracts_all_fields(mock_stash, mock_config, tmp_data_
     assert job_data['performers'] == ['Performer 1']
     assert job_data['tags'] == ['Tag A']
     assert job_data['poster_url'] == 'http://stash/scene1.jpg'
-    assert job_data['background_url'] == 'http://stash/scene1_preview.mp4'
+    # The background is the screenshot too: paths.preview is a video, not an image.
+    assert job_data['background_url'] == 'http://stash/scene1.jpg'
 
 
 def test_scenes_without_files_skipped(mock_stash, mock_config, tmp_data_dir, mock_plex_client, mock_queue_manager):
