@@ -61,10 +61,16 @@ class TestStashToPlexCandidates:
         assert stash_to_plex_candidates('/data/x.mp4', mappings) == ['/mnt/p/x.mp4']
         assert stash_to_plex_candidates('/other/x.mp4', mappings) == ['/other/x.mp4']
 
-    def test_prefix_matches_case_insensitively_on_a_boundary(self):
+    def test_linux_prefix_matches_exactly_on_a_boundary(self):
         mappings = parse_prefix_mappings('/mnt/Media=>/Data')
-        assert stash_to_plex_candidates('/data/Site/x.mp4', mappings) == ['/mnt/Media/Site/x.mp4']
-        assert stash_to_plex_candidates('/database/x.mp4', mappings) == ['/database/x.mp4']
+        assert stash_to_plex_candidates('/Data/Site/x.mp4', mappings) == ['/mnt/Media/Site/x.mp4']
+        # Linux paths differing in case are different folders.
+        assert stash_to_plex_candidates('/data/Site/x.mp4', mappings) == ['/data/Site/x.mp4']
+        assert stash_to_plex_candidates('/Database/x.mp4', mappings) == ['/Database/x.mp4']
+
+    def test_windows_prefix_matches_ignoring_case(self):
+        mappings = parse_prefix_mappings('/mnt/media=>D:\\Media')
+        assert stash_to_plex_candidates('d:\\media\\Site\\x.mp4', mappings) == ['/mnt/media/Site/x.mp4']
 
     def test_empty_stash_prefix_is_ignored(self):
         assert stash_to_plex_candidates('/data/x.mp4', [('/mnt/p', '')]) == ['/data/x.mp4']
@@ -76,9 +82,26 @@ class TestStashToPlexCandidates:
 
 class TestExpectedPathsAndItemMatch:
 
-    def test_expected_paths_are_casefolded(self):
+    def test_linux_to_linux_is_exact(self):
         expected = expected_plex_paths('/Data/Site/Scene.MP4', parse_prefix_mappings('/mnt/X=>/Data'))
-        assert expected == {'/mnt/x/site/scene.mp4'}
+        assert expected == {'/mnt/X/Site/Scene.MP4'}
+        assert '/mnt/X/Site/Scene.MP4' in expected
+        assert '/mnt/x/site/scene.mp4' not in expected
+
+    def test_plex_on_windows_ignores_case(self):
+        from plex.matcher import _normalize_path
+        expected = expected_plex_paths('/data/Site/Scene.mp4', parse_prefix_mappings('D:\\Media=>/data'))
+        assert _normalize_path('d:\\MEDIA\\site\\scene.MP4') in expected
+
+    def test_stash_on_windows_ignores_case(self):
+        from plex.matcher import _normalize_path
+        expected = expected_plex_paths('S:\\Media\\Site\\Scene.mp4', parse_prefix_mappings('/media=>S:\\Media'))
+        assert _normalize_path('/media/site/scene.MP4') in expected
+
+    def test_windows_both_sides_ignores_case(self):
+        from plex.matcher import _normalize_path
+        expected = expected_plex_paths('D:\\Media\\Scene.mp4')
+        assert _normalize_path('d:/media/SCENE.mp4') in expected
 
     def test_doubled_slashes_collapse_but_unc_prefix_stays(self):
         from plex.matcher import _normalize_path, _first_segment
@@ -249,7 +272,8 @@ class TestPathMapHint:
         ('/data/Site/Kink/a.mp4', '/mnt/media1/Site/Kink/a.mp4', '/mnt/media1=>/data'),
         ('/data/site/kink/A.mp4', '/mnt/p/Site/Kink/a.mp4', '/mnt/p=>/data'),
         ('/data/x/a.mp4', 'D:\\Media\\x\\a.mp4', 'D:/Media=>/data'),
-        ('/data/x/a.mp4', '/x/a.mp4', '/=>/data'),
+        ('/data/media/a/f.mp4', '/media/a/f.mp4', '/media=>/data/media'),
+        ('/mnt/user/media/Show/S1/f.mp4', '/media/Show/S1/f.mp4', '/media=>/mnt/user/media'),
         ('/media2/Site/x/a.mp4', '/mnt/media2/Site/x/a.mp4', '/mnt/media2=>/media2'),
         ('media/x/a.mp4', '/mnt/media/x/a.mp4', '/mnt/media=>media'),
         ('C:\\Media\\x\\a.mp4', '/mnt/m/x/a.mp4', '/mnt/m=>C:/Media'),
@@ -626,3 +650,27 @@ class TestReconciliationEngine:
         with patch('plex.matcher.find_plex_items_with_confidence', side_effect=RuntimeError('boom')):
             metadata, matched = self._run(engine, {'A': make_library(title='A')})
         assert metadata == {} and matched == set()
+
+
+class TestSuggestedRulesParse:
+    """Every suggested rule must survive the plugin's own parser."""
+
+    @pytest.mark.parametrize('stash, plex', [
+        ('/data/media/a/f.mp4', '/media/a/f.mp4'),
+        ('/media2/Site/a.mp4', '/mnt/media2/Site/a.mp4'),
+        ('/data/Site/Kink/a.mp4', '/mnt/media1/Site/Kink/a.mp4'),
+        ('/data/x/a.mp4', 'D:\\Media\\x\\a.mp4'),
+        ('/data/x/a.mp4', '/x/a.mp4'),
+    ])
+    def test_round_trip(self, stash, plex):
+        from plex.matcher import suggest_path_map, expected_plex_paths, _normalize_path
+        rule = suggest_path_map(stash, plex)
+        if rule is None:
+            return
+        mappings = parse_prefix_mappings(rule)
+        assert mappings, rule
+        assert _normalize_path(plex) in expected_plex_paths(stash, mappings)
+
+    def test_too_little_shared_gives_no_rule(self):
+        from plex.matcher import suggest_path_map
+        assert suggest_path_map('/data/x/a.mp4', '/x/a.mp4') is None

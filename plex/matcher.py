@@ -101,16 +101,55 @@ def _item_has_file(item, path_or_filename: str, exact: bool = True, case_insensi
     return False
 
 
-def _normalize_path(path: str) -> str:
-    """Normalize a path for comparison: forward slashes, case-folded.
+def _is_windows_path(path: str) -> bool:
+    """A drive-letter (C:/...) or network-share (//server/...) path, either slash."""
+    p = path.replace('\\', '/')
+    return p.startswith('//') or (len(p) >= 2 and p[0].isalpha() and p[1] == ':')
 
-    Case-folding keeps Windows/SMB paths comparable; two files whose paths
-    differ only by case are not a realistic collision in a media library.
+
+def _normalize_path(path: str) -> str:
+    """Normalize a path for comparison: forward slashes, doubled slashes
+    collapsed, and case-folded when it is a Windows path.
+
+    Windows ignores case in paths; Linux doesn't, so two Linux paths must
+    match exactly (see ExpectedPaths for comparing across the two).
     """
     path = path.replace('\\', '/')
     # Collapse doubled slashes, keeping a UNC path's leading pair.
     lead = '//' if path.startswith('//') else ''
-    return lead + re.sub(r'/{2,}', '/', path[len(lead):]).casefold()
+    normalized = lead + re.sub(r'/{2,}', '/', path[len(lead):])
+    return normalized.casefold() if _is_windows_path(normalized) else normalized
+
+
+class ExpectedPaths:
+    """The normalized Plex-side paths a Stash file could have.
+
+    `in` takes a normalized Plex path. It matches ignoring case when either
+    side is a Windows path (Plex or Stash on Windows), exactly when both are
+    Linux paths.
+    """
+
+    def __init__(self, paths, any_case: bool = False):
+        self._paths = set(paths)
+        self._folded = {p.casefold() for p in self._paths}
+        self.any_case = any_case or any(_is_windows_path(p) for p in self._paths)
+
+    def __contains__(self, path) -> bool:
+        if path in self._paths:
+            return True
+        return (self.any_case or _is_windows_path(path)) and path.casefold() in self._folded
+
+    def __iter__(self):
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+    def __eq__(self, other) -> bool:
+        return set(self._paths) == set(other)
+
+    def __repr__(self) -> str:
+        return f"ExpectedPaths({sorted(self._paths)!r}, any_case={self.any_case})"
 
 
 def _first_segment(normalized_path: str) -> str:
@@ -141,7 +180,16 @@ def paths_comparable(plex_paths, expected_paths: set) -> bool:
     with the right name in another folder is a different file.
     """
     roots = {_first_segment(p) for p in expected_paths}
-    return any(_first_segment(_normalize_path(p)) in roots for p in plex_paths)
+    folded_roots = {r.casefold() for r in roots}
+    any_case = getattr(expected_paths, 'any_case', False)
+    for p in plex_paths:
+        normalized = _normalize_path(p)
+        segment = _first_segment(normalized)
+        if segment in roots:
+            return True
+        if (any_case or _is_windows_path(normalized)) and segment.casefold() in folded_roots:
+            return True
+    return False
 
 
 def suggest_path_map(stash_path: str, plex_path: str) -> Optional[str]:
@@ -151,7 +199,8 @@ def suggest_path_map(stash_path: str, plex_path: str) -> Optional[str]:
     compared case-insensitively; what comes before that shared tail is the
     Plex and Stash prefix. When that would leave Stash's prefix empty (Stash
     '/media2/...', Plex '/mnt/media2/...'), the top shared folder goes in the
-    prefixes instead, since a path map can't map the root. Returns None when
+    prefixes instead, since a path map can't map the root; likewise for Plex
+    (Plex '/media/...', Stash '/data/media/...'). Returns None when
     they share too little to tell where the mounts differ, or when they are
     already the same path.
     """
@@ -161,15 +210,16 @@ def suggest_path_map(stash_path: str, plex_path: str) -> Optional[str]:
     while (shared < min(len(stash_parts), len(plex_parts))
            and stash_parts[-1 - shared].casefold() == plex_parts[-1 - shared].casefold()):
         shared += 1
-    # Leave at least one folder (or drive) of Stash's path for its prefix.
-    while shared > 0 and not any(stash_parts[:-shared]):
+    # Leave at least one folder (or drive) of each path for its prefix: a
+    # rule can't map the root, and parse_prefix_mappings drops one that tries.
+    while shared > 0 and (not any(stash_parts[:-shared]) or not any(plex_parts[:-shared])):
         shared -= 1
     # The file name plus at least one folder must still be shared.
     if shared < 2:
         return None
     stash_prefix = '/'.join(stash_parts[:-shared])
-    plex_prefix = '/'.join(plex_parts[:-shared]) or '/'
-    if not stash_prefix or stash_prefix.casefold() == plex_prefix.casefold():
+    plex_prefix = '/'.join(plex_parts[:-shared])
+    if not stash_prefix or not plex_prefix or stash_prefix.casefold() == plex_prefix.casefold():
         return None
     return f"{plex_prefix}=>{stash_prefix}"
 
@@ -223,7 +273,10 @@ def expected_plex_paths(stash_path: str, path_mappings: Optional[list] = None) -
         through a matching mapping.
     """
     from shared_lib.prefix_path_map import stash_to_plex_candidates
-    return {_normalize_path(p) for p in stash_to_plex_candidates(stash_path, path_mappings or [])}
+    return ExpectedPaths(
+        {_normalize_path(p) for p in stash_to_plex_candidates(stash_path, path_mappings or [])},
+        any_case=_is_windows_path(stash_path),
+    )
 
 
 def item_matches_path(item, expected_paths: set) -> bool:
