@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Settings Window**: A **Settings** button beside Stash2Plex in Settings > Plugins opens a window with the settings grouped into tabs, showing real defaults. It can sign in with Plex, pick a server and an address Stash can reach, choose libraries from a list, and detect the path map by finding Plex's files in Stash. Stash's plain list of settings is folded away behind a button.
-- **Settings Operations**: The plugin answers the window's requests (`settings_op`: `schema`, `probe`, `libraries`, `detect_path_map`) through Stash's `runPluginOperation`, without starting the queue or worker.
+- **Settings Window**: A **Settings** button beside Stash2Plex in Settings > Plugins opens a window with the settings grouped into tabs, showing real defaults. It can sign in with Plex, pick a server and an address Stash can reach, choose libraries from a list, and detect the path map by finding Plex's files in Stash. Stash's plain list of settings is folded away behind a button. While there are unsaved changes or a Plex sign-in is under way, only the window's own buttons close it. Library names containing a comma can't be ticked, since the library setting is a comma-separated list.
+- **Settings Operations**: The plugin answers the window's requests (`settings_op`: `schema`, `probe`, `libraries`, `detect_path_map`) through Stash's `runPluginOperation`, without starting the queue or worker. A server check fails unless the address answers as Plex. Path map detection compares up to 50 Stash candidates per Plex file, picks the one sharing the longest path tail, counts ties that give different rules as unclear, and reports files it couldn't look up when a Stash search fails. Neither the detected rule nor a suggested one ever maps a whole drive or root (`/`) on either side.
 
 ## [1.6.11] - 2026-05-09
 

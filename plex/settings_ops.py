@@ -36,6 +36,8 @@ _SAMPLE_TYPES = {'movie': 1, 'show': 4}  # 4 = episode
 
 _MAX_URLS = 12
 _MAX_SAMPLE_LIBRARIES = 8
+# Stash files with the same name to weigh against each other per Plex file.
+_STASH_CANDIDATES = 50
 
 
 class SettingsOpError(Exception):
@@ -74,7 +76,13 @@ def _plex_get(url: str, token: str, path: str, timeout: float, params: Optional[
     if response.status_code == 401:
         raise SettingsOpError('Plex did not accept the token')
     response.raise_for_status()
-    return response.json().get('MediaContainer') or {}
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise SettingsOpError('not a Plex server (unexpected answer)')
+    return body.get('MediaContainer') or {}
 
 
 def _url_and_token(args: dict):
@@ -124,6 +132,8 @@ def probe(args: dict) -> dict:
         started = time.monotonic()
         try:
             info = _plex_get(url, token, '/', timeout)
+            if not info.get('machineIdentifier'):
+                return {'url': url, 'ok': False, 'error': 'not a Plex server'}
             return {
                 'url': url, 'ok': True,
                 'name': info.get('friendlyName'),
@@ -188,31 +198,53 @@ def detect_path_map(args: dict, stash_gql: Callable[..., dict]) -> dict:
         raise SettingsOpError('The libraries have no files to look at')
 
     def find_in_stash(plex_file):
+        """(plex file, Stash path or None, error or None, ambiguous)."""
         name = os.path.basename(plex_file.replace('\\', '/'))
         try:
             data = stash_gql(
-                'query($f: SceneFilterType){ findScenes(scene_filter: $f, filter: {per_page: 10})'
-                ' { scenes { files { path } } } }',
+                'query($f: SceneFilterType){ findScenes(scene_filter: $f,'
+                f' filter: {{per_page: {_STASH_CANDIDATES}}}) {{ scenes {{ files {{ path }} }} }} }}',
                 {'f': {'path': _exact_name_filter(name)}})
         except Exception as e:
-            log_debug(f"Stash lookup for {name} failed: {e}")
-            return plex_file, None
+            return plex_file, None, _describe(e), False
+        candidates = []
         for scene in (data.get('findScenes') or {}).get('scenes') or []:
             for f in scene.get('files') or []:
                 path = f.get('path') or ''
                 if os.path.basename(path.replace('\\', '/')).casefold() == name.casefold():
-                    return plex_file, path
-        return plex_file, None
+                    candidates.append(path)
+        if not candidates:
+            return plex_file, None, None, False
+        # The same name can be in several Stash folders: the file sharing
+        # the longest tail of folders with Plex's is the likeliest. If two
+        # share as much and would give different rules, it's unclear.
+        scored = sorted(candidates, key=lambda c: _shared_tail(c, plex_file), reverse=True)
+        best = scored[0]
+        rivals = [c for c in scored[1:] if _shared_tail(c, plex_file) == _shared_tail(best, plex_file)]
+        if any(suggest_prefix_mapping(c, plex_file) != suggest_prefix_mapping(best, plex_file) for c in rivals):
+            return plex_file, best, None, True
+        return plex_file, best, None, False
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         found = list(pool.map(find_in_stash, plex_files))
 
+    failures = [err for _, _, err, _ in found if err]
+    if failures and len(failures) == len(found):
+        raise SettingsOpError(f'Could not search Stash: {failures[0]}')
+    if failures:
+        log_warn(f"Stash lookup failed for {len(failures)} of {len(found)} files: {failures[0]}")
+
     rules: Counter = Counter()
     examples: Dict[str, dict] = {}
     same = not_in_stash = unclear = 0
-    for plex_file, stash_file in found:
+    for plex_file, stash_file, error, ambiguous in found:
+        if error:
+            continue
         if stash_file is None:
             not_in_stash += 1
+            continue
+        if ambiguous:
+            unclear += 1
             continue
         if stash_file.replace('\\', '/').casefold() == plex_file.replace('\\', '/').casefold():
             same += 1
@@ -229,8 +261,19 @@ def detect_path_map(args: dict, stash_gql: Callable[..., dict]) -> dict:
         'same': same,
         'not_in_stash': not_in_stash,
         'unclear': unclear,
+        'lookup_failed': len(failures),
         'rules': [{'rule': r, 'count': n, 'example': examples[r]} for r, n in rules.most_common()],
     }
+
+
+def _shared_tail(a: str, b: str) -> int:
+    """How many trailing path parts two paths share, ignoring case and slash style."""
+    pa = a.replace('\\', '/').casefold().split('/')
+    pb = b.replace('\\', '/').casefold().split('/')
+    n = 0
+    while n < min(len(pa), len(pb)) and pa[-1 - n] == pb[-1 - n]:
+        n += 1
+    return n
 
 
 def _exact_name_filter(name: str) -> dict:

@@ -256,19 +256,16 @@
 
     var control;
     if (props.choices) {
+      // A saved value this list doesn't know stays selectable, so opening the
+      // window and saving never changes it behind the user's back.
+      var options = props.choices.slice();
+      if (value != null && value !== '' && options.indexOf(String(value)) < 0) options.unshift(String(value));
       control = h(B.Form.Control, {
         as: 'select', id: id, value: value == null ? '' : String(value), disabled: props.disabled,
         onChange: function (e) { props.onChange(e.target.value); },
-      }, props.choices.map(function (c) { return h('option', { key: c, value: c }, c); }));
+      }, options.map(function (c) { return h('option', { key: c, value: c }, c); }));
     } else if (def.type === 'NUMBER') {
-      control = h(B.Form.Control, {
-        type: 'number', id: id, value: value == null ? '' : value, disabled: props.disabled,
-        onChange: function (e) {
-          if (e.target.value === '') return;
-          var n = Number(e.target.value);
-          if (!isNaN(n)) props.onChange(n);
-        },
-      });
+      control = h(NumberInput, { id: id, value: value, disabled: props.disabled, onChange: props.onChange });
     } else {
       control = h(SecretAwareInput, {
         id: id, secret: !!SECRET[def.name], value: value == null ? '' : String(value),
@@ -281,6 +278,26 @@
       control,
       props.extra || null,
       h(Help, null, def.description));
+  }
+
+  // Keeps what is typed, so the box can be emptied to type a new number; the
+  // setting changes only on a valid number, and leaving the box puts the last
+  // valid one back.
+  function NumberInput(props) {
+    var shown = props.value == null ? '' : String(props.value);
+    var text = useState(shown);
+    var editing = useRef(false);
+    useEffect(function () { if (!editing.current) text[1](shown); }, [shown]);
+    return h(B.Form.Control, {
+      type: 'number', id: props.id, value: text[0], disabled: props.disabled,
+      onFocus: function () { editing.current = true; },
+      onChange: function (e) {
+        text[1](e.target.value);
+        var n = Number(e.target.value);
+        if (e.target.value.trim() !== '' && !isNaN(n)) props.onChange(n);
+      },
+      onBlur: function () { editing.current = false; text[1](shown); },
+    });
   }
 
   function SecretAwareInput(props) {
@@ -309,8 +326,10 @@
     var serverIdx = useState(0);
     var probes = useState(null);     // probe results for the chosen server's addresses
     var cancelled = useRef(false);
+    var probeSeq = useRef(0);        // only the latest server's probe may update the table
 
     useEffect(function () { return function () { cancelled.current = true; }; }, []);
+    useEffect(function () { if (props.onBusy) props.onBusy(!!signIn[0].busy); }, [!!signIn[0].busy]);
 
     function checkCurrent() {
       if (!url || !token) { check[1]({ error: 'Enter a server address and token, or sign in with Plex.' }); return; }
@@ -351,19 +370,25 @@
       serverIdx[1](idx);
       var server = list[idx];
       var urls = serverUrls(server);
-      probes[1]({ busy: true, urls: urls, results: {} });
+      var seq = ++probeSeq.current;
+      probes[1]({ busy: true, server: server, urls: urls, results: {} });
       runOp('probe', { urls: urls.map(function (u) { return u.url; }), token: server.accessToken })
         .then(function (res) {
+          if (seq !== probeSeq.current || cancelled.current) return;
           var byUrl = {};
           res.results.forEach(function (r) { byUrl[r.url] = r; });
           var first = urls.filter(function (u) { return byUrl[u.url] && byUrl[u.url].ok; })[0];
-          probes[1]({ urls: urls, results: byUrl, chosen: first ? first.url : null });
+          probes[1]({ server: server, urls: urls, results: byUrl, chosen: first ? first.url : null });
         })
-        .catch(function (e) { probes[1]({ urls: urls, results: {}, error: errorText(e) }); });
+        .catch(function (e) {
+          if (seq !== probeSeq.current || cancelled.current) return;
+          probes[1]({ server: server, urls: urls, results: {}, error: errorText(e) });
+        });
     }
 
     function pickAddress(address) {
-      var server = servers[0][serverIdx[0]];
+      // The server whose addresses are in the table, which is the one probed.
+      var server = probes[0].server;
       props.set('plex_url', address);
       props.set('plex_token', server.accessToken);
       var r = probes[0].results[address];
@@ -453,11 +478,15 @@
       libs ? h('div', { className: 's2p-library-list' },
         libs.map(function (lib) {
           var on = chosen.some(function (c) { return c.toLowerCase() === lib.title.toLowerCase(); });
+          var comma = lib.title.indexOf(',') >= 0;
           return h(B.Form.Check, {
-            key: lib.key, type: 'checkbox', id: 's2p-lib-' + lib.key, checked: on,
+            key: lib.key, type: 'checkbox', id: 's2p-lib-' + lib.key, checked: on && !comma, disabled: comma,
             onChange: function (e) { toggle(lib.title, e.target.checked); },
-            label: h('span', { title: lib.locations.join('\n') }, lib.title, ' ',
-              h('small', { className: 'text-muted' }, lib.type + folderSummary(lib.locations))),
+            label: h('span', {
+              title: comma ? 'This library’s name has a comma, and the library setting is a comma-separated list. Rename the library in Plex to use it here.'
+                : lib.locations.join('\n'),
+            }, lib.title, ' ',
+              h('small', { className: 'text-muted' }, comma ? 'name has a comma, can’t be chosen' : lib.type + folderSummary(lib.locations))),
           });
         })) : null,
       libs && !chosen.length ? h(Help, null, 'None ticked: every library on the server is searched.') : null,
@@ -495,7 +524,8 @@
       res ? h('div', { className: 's2p-detect' },
         h(Help, null,
           'Looked at ' + res.sampled + ' Plex files: ' + res.same + ' at the same path in Stash, ' +
-          res.not_in_stash + ' not found in Stash' + (res.unclear ? ', ' + res.unclear + ' unclear' : '') + '.'),
+          res.not_in_stash + ' not found in Stash' + (res.unclear ? ', ' + res.unclear + ' unclear' : '') +
+          (res.lookup_failed ? ', ' + res.lookup_failed + ' not looked up because the Stash search failed' : '') + '.'),
         res.rules.length ? h(B.Table, { size: 'sm', className: 's2p-table' }, h('tbody', null,
           res.rules.map(function (r) {
             var have = current.some(function (c) { return c.toLowerCase() === r.rule.toLowerCase(); });
@@ -523,9 +553,12 @@
     var schemaState = useState(null);
     var tabState = useState('plex');
     var libsKey = useState(0);
+    var plexBusy = useState(false);
 
     useEffect(function () {
-      runOp('schema').then(schemaState[1]).catch(function () { schemaState[1]({ defaults: {}, choices: FALLBACK_CHOICES }); });
+      runOp('schema').then(schemaState[1]).catch(function (e) {
+        schemaState[1]({ defaults: {}, choices: FALLBACK_CHOICES, error: errorText(e) });
+      });
     }, []);
 
     var defaults = (schemaState[0] && schemaState[0].defaults) || {};
@@ -578,7 +611,10 @@
     function tabBody(t) {
       if (t.key !== 'plex') return t.names.map(function (n) { return field(n); });
       return [
-        h(PlexConnection, Object.assign({ key: 'connection', onServerChosen: function () { libsKey[1](libsKey[0] + 1); } }, common)),
+        h(PlexConnection, Object.assign({
+          key: 'connection', onBusy: plexBusy[1],
+          onServerChosen: function () { libsKey[1](libsKey[0] + 1); },
+        }, common)),
         byName.plex_url ? field('plex_url') : null,
         byName.plex_token ? field('plex_token') : null,
         byName.plex_library ? h(LibraryPicker, Object.assign({ key: 'libraries', reloadKey: libsKey[0] }, common)) : null,
@@ -589,14 +625,25 @@
       }).map(function (n) { return field(n); }));
     }
 
-    return h(B.Modal, { show: true, onHide: props.onHide, size: 'lg', dialogClassName: 's2p-modal', scrollable: true },
+    // With unsaved changes or a Plex sign-in under way, a stray click outside
+    // the window or Escape must not throw the work away: only the buttons close it.
+    var guarded = changed.length > 0 || plexBusy[0];
+    var schemaError = schemaState[0] && schemaState[0].error;
+
+    return h(B.Modal, {
+      show: true, onHide: props.onHide, size: 'lg', dialogClassName: 's2p-modal', scrollable: true,
+      backdrop: guarded ? 'static' : true, keyboard: !guarded,
+    },
       h(B.Modal.Header, { closeButton: true }, h(B.Modal.Title, null, 'Stash2Plex settings')),
       h(B.Modal.Body, null, !schemaState[0]
         ? h('div', { className: 'text-center p-4' }, h(B.Spinner, { animation: 'border' }))
-        : h(B.Tabs, { id: 's2p-tabs', activeKey: tabState[0], onSelect: function (k) { tabState[1](k); }, className: 'mb-3' },
+        : h(React.Fragment, null, schemaError ? h('div', { className: 'alert alert-warning' },
+          'Couldn’t read the plugin’s setting defaults (' + schemaError + '). Settings that were never saved show blank here; ' +
+          'the plugin still uses its own defaults for them.') : null,
+          h(B.Tabs, { id: 's2p-tabs', activeKey: tabState[0], onSelect: function (k) { tabState[1](k); }, className: 'mb-3' },
           tabs.filter(function (t) { return t.names.length || t.key === 'plex'; }).map(function (t) {
             return h(B.Tab, { key: t.key, eventKey: t.key, title: t.title }, tabBody(t));
-          }))),
+          })))),
       h(B.Modal.Footer, null,
         h('span', { className: 'text-muted mr-auto' },
           changed.length ? changed.length + ' unsaved change' + (changed.length === 1 ? '' : 's') : 'No changes'),
