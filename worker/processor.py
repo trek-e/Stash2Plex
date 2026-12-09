@@ -1339,6 +1339,14 @@ class SyncWorker:
             library_cache, match_cache = self._get_caches()
             _mark('get_caches', _t)
 
+            # Path prefix mappings translate the Stash path to Plex's view of it,
+            # so candidates can be compared by full path, not just filename.
+            from shared_lib.prefix_path_map import parse_prefix_mappings
+            from plex.matcher import expected_plex_paths, item_matches_path
+            raw_path_map = getattr(self.config, 'plex_unmatched_path_map', None)
+            path_mappings = parse_prefix_mappings(raw_path_map if isinstance(raw_path_map, str) else None)
+            full_path_matching = getattr(self.config, 'full_path_matching', True) is not False
+
             # Search library sections, collect ALL candidates
             _t = _time.perf_counter()
             all_candidates = []
@@ -1353,6 +1361,8 @@ class SyncWorker:
                         library_cache=library_cache,
                         match_cache=match_cache,
                         debug_logging=_dbg,
+                        path_mappings=path_mappings,
+                        full_path_matching=full_path_matching,
                     )
                     all_candidates.extend(candidates)
                     for c in candidates:
@@ -1377,16 +1387,7 @@ class SyncWorker:
             if _dbg:
                 log_info(f"[DEBUG] Dedup: {len(all_candidates)} total -> {len(unique_candidates)} unique candidate(s)")
 
-            # Apply confidence scoring
-            confidence = None
-            if len(unique_candidates) == 0:
-                raise PlexNotFound(f"Could not find Plex item for path: {obfuscate_path(file_path)}")
-            elif len(unique_candidates) == 1:
-                # HIGH confidence - single unique match
-                confidence = 'high'
-                plex_item = unique_candidates[0]
-                if _dbg:
-                    log_info(f"[DEBUG] HIGH confidence match: {plex_item.title}")
+            def _sync_confirmed(plex_item):
                 _t = _time.perf_counter()
                 self._update_metadata(plex_item, data)
                 _mark('update_metadata', _t)
@@ -1404,6 +1405,35 @@ class SyncWorker:
                         item_key = getattr(plex_item, 'key', None) or str(getattr(plex_item, 'ratingKey', None))
                         if item_key:
                             match_cache.set_match(section_title, file_path, item_key)
+
+            # The same file can sit in more than one library (overlapping
+            # library folders). When candidates are the Stash file itself by
+            # full path, update each of them instead of treating the match as
+            # ambiguous; same-named files elsewhere are dropped.
+            exact_targets = []
+            if full_path_matching and len(unique_candidates) > 1:
+                expected = expected_plex_paths(file_path, path_mappings)
+                exact_targets = [c for c in unique_candidates if item_matches_path(c, expected)]
+
+            # Apply confidence scoring
+            confidence = None
+            if len(unique_candidates) == 0:
+                raise PlexNotFound(f"Could not find Plex item for path: {obfuscate_path(file_path)}")
+            elif exact_targets:
+                confidence = 'high'
+                if len(exact_targets) > 1:
+                    log_info(f"Scene {scene_id} is in {len(exact_targets)} libraries, updating each")
+                for plex_item in exact_targets:
+                    if _dbg:
+                        log_info(f"[DEBUG] HIGH confidence exact-path match: {plex_item.title}")
+                    _sync_confirmed(plex_item)
+            elif len(unique_candidates) == 1:
+                # HIGH confidence - single unique match
+                confidence = 'high'
+                plex_item = unique_candidates[0]
+                if _dbg:
+                    log_info(f"[DEBUG] HIGH confidence match: {plex_item.title}")
+                _sync_confirmed(plex_item)
             else:
                 # LOW confidence - multiple matches
                 confidence = 'low'

@@ -5,6 +5,17 @@ All notable changes to Stash2Plex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Full Path Matching** (`full_path_matching`, default on): filename matches are narrowed to the Plex item whose full path is the Stash file, translated through `plex_unmatched_path_map`. A same-named file in another folder no longer wins a title search, and an ambiguous filename match resolves when one candidate has the exact path. Turn it off to match by filename only.
+- **Same File in Several Libraries**: when the matching Plex items in several configured libraries are all the Stash file itself, each copy is updated instead of the scene being skipped as a low-confidence match.
+
+### Changed
+
+- **Plex Path Map**: `plex_unmatched_path_map` (now shown as "Plex Path Map") is also used for full path matching, where every rule whose Stash prefix fits is tried, so one Stash prefix can map to several Plex prefixes.
+
 ## [1.6.11] - 2026-05-09
 
 ### Fixed

@@ -101,6 +101,84 @@ def _item_has_file(item, path_or_filename: str, exact: bool = True, case_insensi
     return False
 
 
+def _normalize_path(path: str) -> str:
+    """Normalize a path for comparison: forward slashes, case-folded.
+
+    Case-folding keeps Windows/SMB paths comparable; two files whose paths
+    differ only by case are not a realistic collision in a media library.
+    """
+    return path.replace('\\', '/').casefold()
+
+
+def expected_plex_paths(stash_path: str, path_mappings: Optional[list] = None) -> set:
+    """Normalized Plex-side paths that a Stash file could have.
+
+    Args:
+        stash_path: File path as Stash reports it
+        path_mappings: (plex_prefix, stash_prefix) pairs from
+            ``shared_lib.prefix_path_map.parse_prefix_mappings``
+
+    Returns:
+        Set of normalized paths: the Stash path itself plus every translation
+        through a matching mapping.
+    """
+    from shared_lib.prefix_path_map import stash_to_plex_candidates
+    return {_normalize_path(p) for p in stash_to_plex_candidates(stash_path, path_mappings or [])}
+
+
+def item_matches_path(item, expected_paths: set) -> bool:
+    """True if any media part of a Plex item has one of the expected full paths."""
+    try:
+        for media in getattr(item, 'media', None) or []:
+            for part in getattr(media, 'parts', None) or []:
+                file_path = getattr(part, 'file', None)
+                if file_path and _normalize_path(file_path) in expected_paths:
+                    return True
+    except Exception as e:
+        log_debug(f"Error checking item paths: {e}")
+    return False
+
+
+def _scan_library_by_filename(library, library_name, filename_lower, library_cache, debug_logging):
+    """Scan every item in a library for a matching filename (uses library_cache when given)."""
+    found = []
+    try:
+        if debug_logging:
+            log_info("[DEBUG] Scanning all library items by filename")
+        else:
+            log_debug("Fallback: scanning all items...")
+
+        cached_items = None
+        if library_cache is not None:
+            cached_items = library_cache.get_library_items(library_name)
+
+        if cached_items is not None:
+            # Cache hit - match against cached data, then fetch actual items
+            log_debug(f"Library cache hit: {len(cached_items)} items")
+            for item_data in cached_items:
+                if _cached_item_has_file(item_data, filename_lower, case_insensitive=True):
+                    try:
+                        actual_item = library.fetchItem(item_data['key'])
+                        if actual_item is not None:
+                            found.append(actual_item)
+                            log_info(f"Found (cached): {actual_item.title}")
+                    except Exception as e:
+                        log_debug(f"Failed to fetch cached item {item_data['key']}: {e}")
+        else:
+            # Cache miss - do actual library scan
+            all_items = library.all()
+            log_debug(f"Scanning {len(all_items)} items...")
+            if library_cache is not None:
+                library_cache.set_library_items(library_name, all_items)
+            for item in all_items:
+                if _item_has_file(item, filename_lower, exact=False, case_insensitive=True):
+                    found.append(item)
+                    log_info(f"Found: {item.title}")
+    except Exception as e:
+        log_warn(f"Scan failed: {e}")
+    return found
+
+
 class MatchConfidence(Enum):
     HIGH = "high"   # Single unique match - auto-sync safe
     LOW = "low"     # Multiple candidates - needs review
@@ -176,6 +254,8 @@ def find_plex_items_with_confidence(
     library_cache: Optional["PlexCache"] = None,
     match_cache: Optional["MatchCache"] = None,
     debug_logging: bool = False,
+    path_mappings: Optional[list] = None,
+    full_path_matching: bool = True,
 ) -> tuple[MatchConfidence, Optional["Video"], list["Video"]]:
     """
     Find Plex item with confidence scoring and optional caching.
@@ -195,6 +275,18 @@ def find_plex_items_with_confidence(
         library_cache: Optional PlexCache for library/search result caching
         match_cache: Optional MatchCache for path-to-key mapping caching
         debug_logging: Enable verbose debug logging for troubleshooting
+        path_mappings: Optional (plex_prefix, stash_prefix) pairs used to
+            translate the Stash path for full-path matching
+        full_path_matching: When False, skip full-path narrowing and match by
+            filename only (the pre-existing behaviour)
+
+    Full-path matching:
+        Filename matches are narrowed to items whose full path equals the
+        Stash path (or one of its translations through ``path_mappings``).
+        If the title search only found same-named files elsewhere, the whole
+        library is scanned for the exact path - always when ``path_mappings``
+        is set, otherwise only when the filename match was ambiguous. Without
+        any exact match the previous filename-only behaviour applies.
 
     Returns:
         Tuple of (confidence, best_match_or_none, all_candidates):
@@ -313,46 +405,38 @@ def find_plex_items_with_confidence(
         log_warn(f"Title search failed: {e}")
 
     # Slow fallback: scan all items if title search found nothing
+    scanned_all = False
     if not candidates:
-        try:
+        if debug_logging:
+            log_info("[DEBUG] No title matches, falling back to full library scan")
+        candidates = _scan_library_by_filename(library, library_name, filename_lower, library_cache, debug_logging)
+        scanned_all = True
+
+    # Full-path matching: prefer the item whose full path is the Stash file.
+    # A title search can surface a same-named file in another folder while
+    # missing the right one, so when nothing matches exactly (and a mapping
+    # says what the Plex path should be, or the filename was ambiguous) scan
+    # the whole library for the exact path before settling for filenames.
+    if candidates and full_path_matching:
+        expected = expected_plex_paths(stash_path, path_mappings)
+        exact = [c for c in candidates if item_matches_path(c, expected)]
+        if not exact and not scanned_all and (path_mappings or len(candidates) > 1):
             if debug_logging:
-                log_info("[DEBUG] No title matches, falling back to full library scan")
-            else:
-                log_debug(f"Fallback: scanning all items...")
-
-            # Check library_cache for all items
-            cached_items = None
-            if library_cache is not None:
-                cached_items = library_cache.get_library_items(library_name)
-
-            if cached_items is not None:
-                # Cache hit - match against cached data, then fetch actual items
-                log_debug(f"Library cache hit: {len(cached_items)} items")
-                for item_data in cached_items:
-                    if _cached_item_has_file(item_data, filename_lower, case_insensitive=True):
-                        # Found match in cache - fetch actual item
-                        try:
-                            actual_item = library.fetchItem(item_data['key'])
-                            if actual_item is not None:
-                                candidates.append(actual_item)
-                                log_info(f"Found (cached): {actual_item.title}")
-                        except Exception as e:
-                            log_debug(f"Failed to fetch cached item {item_data['key']}: {e}")
-            else:
-                # Cache miss - do actual library scan
-                all_items = library.all()
-                log_debug(f"Scanning {len(all_items)} items...")
-
-                # Cache the items for next time
-                if library_cache is not None:
-                    library_cache.set_library_items(library_name, all_items)
-
-                for item in all_items:
-                    if _item_has_file(item, filename_lower, exact=False, case_insensitive=True):
-                        candidates.append(item)
-                        log_info(f"Found: {item.title}")
-        except Exception as e:
-            log_warn(f"Scan failed: {e}")
+                log_info("[DEBUG] No exact path among title matches, scanning library for exact path")
+            exact = [
+                c for c in _scan_library_by_filename(library, library_name, filename_lower, library_cache, debug_logging)
+                if item_matches_path(c, expected)
+            ]
+        if exact:
+            if len(exact) == 1:
+                if debug_logging:
+                    log_info(f"[DEBUG] HIGH confidence exact-path match: {exact[0].title}")
+                else:
+                    log_debug(f"HIGH confidence exact-path match for {obfuscate_path(filename)}")
+                return (MatchConfidence.HIGH, exact[0], exact)
+            candidates = exact
+        elif debug_logging:
+            log_info("[DEBUG] No exact path match, using filename match")
 
     # Scoring logic
     if len(candidates) == 0:

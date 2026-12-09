@@ -487,6 +487,11 @@ class GapDetectionEngine:
         """
         from plex.matcher import find_plex_items_with_confidence, MatchConfidence
         from plex.exceptions import PlexNotFound
+        from shared_lib.prefix_path_map import parse_prefix_mappings
+
+        raw_path_map = getattr(self.config, 'plex_unmatched_path_map', None)
+        path_mappings = parse_prefix_mappings(raw_path_map if isinstance(raw_path_map, str) else None)
+        full_path_matching = getattr(self.config, 'full_path_matching', True) is not False
 
         for scene in scenes:
             scene_id = scene.get('id')
@@ -529,7 +534,9 @@ class GapDetectionEngine:
                         file_path,
                         library_cache=library_cache,
                         match_cache=match_cache,
-                        debug_logging=self.config.debug_logging if hasattr(self.config, 'debug_logging') else False
+                        debug_logging=self.config.debug_logging if hasattr(self.config, 'debug_logging') else False,
+                        path_mappings=path_mappings,
+                        full_path_matching=full_path_matching,
                     )
                     if confidence == MatchConfidence.HIGH and item is not None:
                         plex_item = item

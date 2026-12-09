@@ -157,6 +157,8 @@ Stash2Plex provides 10 tasks accessible from **Settings > Plugins > Stash2Plex**
 | `max_retries` | number | `5` | Max retry attempts before DLQ |
 | `poll_interval` | number | `30` | Seconds between queue polls |
 | `strict_matching` | boolean | `true` | Skip sync when multiple matches found |
+| `full_path_matching` | boolean | `true` | Match by full file path (via `plex_unmatched_path_map`), and update every library holding the file |
+| `plex_unmatched_path_map` | string | - | Plex/Stash path prefix translations, e.g. `/plex=>/stash; /plex2=>/stash2` |
 | `preserve_plex_edits` | boolean | `false` | Don't overwrite existing Plex values |
 | `connect_timeout` | number | `5` | Plex connection timeout (seconds) |
 | `read_timeout` | number | `30` | Plex read timeout (seconds) |

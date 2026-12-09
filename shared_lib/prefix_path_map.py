@@ -90,3 +90,25 @@ def map_stash_to_plex(stash_path: str, mappings: List[Tuple[str, str]]) -> str:
     """
     reversed_pairs = [(dst, src) for src, dst in mappings]
     return _apply_prefix(stash_path, reversed_pairs)
+
+
+def stash_to_plex_candidates(stash_path: str, mappings: List[Tuple[str, str]]) -> List[str]:
+    """Every Plex-side path a Stash file could appear under.
+
+    Unlike :func:`map_stash_to_plex` (first match wins), this applies *every*
+    mapping whose Stash prefix matches. One Stash prefix can sit on several Plex
+    prefixes - for example a pooled ``/data`` mount in Stash whose files Plex
+    sees under ``/mnt/disk1`` and ``/mnt/disk2`` - so the caller can check each
+    one. The untranslated path is always included, for deployments where Plex
+    and Stash see the same paths.
+
+    Returns:
+        Normalized (forward-slash) paths, original path first, no duplicates.
+    """
+    normalized = stash_path.replace('\\', '/')
+    results = [normalized]
+    for plex_prefix, stash_prefix in mappings:
+        mapped = _apply_prefix(normalized, [(stash_prefix, plex_prefix)])
+        if mapped not in results:
+            results.append(mapped)
+    return results

@@ -110,6 +110,49 @@ These settings have no usable defaults and must be configured before Stash2Plex 
 
 ---
 
+### full_path_matching
+
+| Property | Value |
+|----------|-------|
+| Type | BOOLEAN |
+| Required | No |
+| Default | `true` |
+
+**Description:** Match scenes to Plex items by full file path, not just file name.
+
+**Behavior:**
+- **When true:** Plex items are first found by file name, then narrowed to the one whose full path is the Stash file. Paths are translated through [plex_unmatched_path_map](#plex_unmatched_path_map) when Plex and Stash see different paths. If the title search only found a same-named file in another folder, the library is scanned for the exact path. When the same file is in several configured libraries, each copy is updated instead of the match being treated as ambiguous. If no item has the exact path, matching falls back to file name.
+- **When false:** Match by file name only (the behaviour before this setting existed). Same-named files in different folders count as ambiguous matches.
+
+**Recommendation:** Keep `true`. Set `plex_unmatched_path_map` too if Plex and Stash mount your media at different paths.
+
+---
+
+### plex_unmatched_path_map
+
+| Property | Value |
+|----------|-------|
+| Type | STRING |
+| Required | No |
+| Default | (empty) |
+| Shown in Stash as | Plex Path Map |
+
+**Description:** Path prefix translations for when Plex and Stash see the same files under different paths (for example, separate Docker volume mounts).
+
+**Format:** `/plex/prefix=>/stash/prefix; /plex2=>/stash2`
+
+**Used by:** full path matching, the "missing from Plex" reconciliation pre-filter, and the path sent to Plex when triggering a scan.
+
+**Example:** Stash sees a pooled `/data` mount, and Plex sees the same files on two disks:
+
+```
+/mnt/disk1=>/data; /mnt/disk2=>/data
+```
+
+For full path matching every rule whose Stash prefix fits is tried, so both disks are checked.
+
+---
+
 ### preserve_plex_edits
 
 | Property | Value |
