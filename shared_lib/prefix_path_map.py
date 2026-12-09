@@ -99,7 +99,8 @@ def suggest_prefix_mapping(stash_path: str, plex_path: str) -> Optional[str]:
     compared case-insensitively; what comes before that shared tail is each
     side's prefix. When that would leave Stash's prefix empty (Stash
     '/media2/...', Plex '/mnt/media2/...'), the top shared folder goes in the
-    prefixes instead, since a mapping can't start at the root.
+    prefixes instead, since a mapping can't start at the root; likewise for
+    Plex (Plex '/media/...', Stash '/data/media/...' gives '/media=>/data/media').
 
     Returns None when the paths share too little to tell where the mounts
     differ, or are already the same path.
@@ -110,14 +111,15 @@ def suggest_prefix_mapping(stash_path: str, plex_path: str) -> Optional[str]:
     while (shared < min(len(stash_parts), len(plex_parts))
            and stash_parts[-1 - shared].casefold() == plex_parts[-1 - shared].casefold()):
         shared += 1
-    # Leave at least one folder (or drive) of Stash's path for its prefix.
-    while shared > 0 and not any(stash_parts[:-shared]):
+    # Leave at least one folder (or drive) of each path for its prefix: a
+    # mapping can't start at the root, and parse_prefix_mappings drops one that tries.
+    while shared > 0 and (not any(stash_parts[:-shared]) or not any(plex_parts[:-shared])):
         shared -= 1
     # The file name plus at least one folder must still be shared.
     if shared < 2:
         return None
     stash_prefix = '/'.join(stash_parts[:-shared])
-    plex_prefix = '/'.join(plex_parts[:-shared]) or '/'
-    if not stash_prefix or stash_prefix.casefold() == plex_prefix.casefold():
+    plex_prefix = '/'.join(plex_parts[:-shared])
+    if not stash_prefix or not plex_prefix or stash_prefix.casefold() == plex_prefix.casefold():
         return None
     return f"{plex_prefix}=>{stash_prefix}"

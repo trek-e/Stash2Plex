@@ -56,7 +56,8 @@ class TestSuggestPrefixMapping:
         ('/media2/Site/x/a.mp4', '/mnt/media2/Site/x/a.mp4', '/mnt/media2=>/media2'),
         ('/data/x/a.mp4', 'D:\\Media\\x\\a.mp4', 'D:/Media=>/data'),
         ('C:\\Media\\x\\a.mp4', '/mnt/m/x/a.mp4', '/mnt/m=>C:/Media'),
-        ('/data/x/a.mp4', '/x/a.mp4', '/=>/data'),
+        ('/data/media/a/f.mp4', '/media/a/f.mp4', '/media=>/data/media'),
+        ('/mnt/user/media/Show/S1/f.mp4', '/media/Show/S1/f.mp4', '/media=>/mnt/user/media'),
     ])
     def test_rule(self, stash, plex, rule):
         assert suggest_prefix_mapping(stash, plex) == rule
@@ -122,7 +123,7 @@ class TestProbe:
         assert by_url['http://badtoken:1']['error'] == 'Plex did not accept the token'
 
     def test_single_url_argument(self):
-        with patch('requests.get', return_value=container(friendlyName='X')) as get:
+        with patch('requests.get', return_value=container(friendlyName='X', machineIdentifier='m')) as get:
             result = run('probe', {'url': 'http://plex:32400/', 'token': 't'})
         assert result['results'][0]['url'] == 'http://plex:32400'
         assert get.call_args.args[0] == 'http://plex:32400/'
@@ -135,6 +136,19 @@ class TestProbe:
         with patch('requests.get', return_value=FakeResponse(500)):
             result = run('probe', {'urls': ['http://plex:1'], 'token': 't'})
         assert result['results'][0]['error'] == 'HTTP 500'
+
+
+class TestProbeRequiresPlex:
+    def test_json_that_is_not_plex(self):
+        with patch('requests.get', return_value=FakeResponse(body={'status': 'ok'})):
+            result = run('probe', {'urls': ['http://other:8080'], 'token': 't'})
+        assert result['results'][0] == {'url': 'http://other:8080', 'ok': False, 'error': 'not a Plex server'}
+
+    def test_answer_that_is_not_a_json_object(self):
+        with patch('requests.get', return_value=FakeResponse(body=['x'])):
+            result = run('probe', {'urls': ['http://other:8080'], 'token': 't'})
+        assert result['results'][0]['ok'] is False
+        assert 'not a Plex server' in result['results'][0]['error']
 
 
 class TestLibraries:
@@ -213,14 +227,36 @@ class TestDetectPathMap:
         assert result['sampled'] == 1 and result['same'] == 1 and result['rules'] == []
         assert not any('/sections/1/' in c.args[0] for c in get.call_args_list)
 
-    def test_files_not_in_stash_and_failed_lookups(self):
+    def test_files_not_in_stash_and_failed_lookups_are_told_apart(self):
         def gql(query, variables=None):
             if variables['f']['path']['value'] == '"a.mp4"':
                 raise RuntimeError('Stash down')
             return {'findScenes': {'scenes': []}}
         with patch('requests.get', side_effect=self.plex):
             result = run('detect_path_map', {'url': 'plex', 'token': 't'}, stash_gql=gql)
-        assert result['not_in_stash'] == 4 and result['rules'] == []
+        assert result['not_in_stash'] == 3 and result['lookup_failed'] == 1
+        assert result['rules'] == []
+
+    def test_every_lookup_failing_is_an_error(self):
+        def gql(query, variables=None):
+            raise RuntimeError('connection refused')
+        with patch('requests.get', side_effect=self.plex):
+            with pytest.raises(SettingsOpError, match='Could not search Stash'):
+                run('detect_path_map', {'url': 'plex', 'token': 't'}, stash_gql=gql)
+
+    def test_same_name_in_two_stash_folders_takes_the_longest_shared_tail(self):
+        self.PLEX_FILES = {'1': ['/media/library/x/f.mp4'], '2': []}
+        self.STASH = {'f.mp4': ['/data/incoming/y/f.mp4', '/data/library/x/f.mp4']}
+        with patch('requests.get', side_effect=self.plex):
+            result = run('detect_path_map', {'url': 'plex', 'token': 't'}, stash_gql=self.stash_gql)
+        assert [r['rule'] for r in result['rules']] == ['/media=>/data']
+
+    def test_equally_good_candidates_with_different_rules_are_unclear(self):
+        self.PLEX_FILES = {'1': ['/media/x/f.mp4'], '2': []}
+        self.STASH = {'f.mp4': ['/data/x/f.mp4', '/other/x/f.mp4']}
+        with patch('requests.get', side_effect=self.plex):
+            result = run('detect_path_map', {'url': 'plex', 'token': 't'}, stash_gql=self.stash_gql)
+        assert result['unclear'] == 1 and result['rules'] == []
 
     def test_spread_through_the_library(self):
         self.PLEX_FILES = {'1': [f'/mnt/p/x/{i}.mp4' for i in range(9)], '2': []}
