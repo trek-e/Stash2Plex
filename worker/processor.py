@@ -1622,7 +1622,8 @@ class SyncWorker:
                 log_trace("Preserving existing Plex poster (preserve_plex_edits=True)")
             else:
                 self._upload_image(
-                    plex_item, data['poster_url'], plex_item.uploadPoster, 'poster', result, _dbg)
+                    plex_item, data['poster_url'], plex_item.uploadPoster, 'poster', result, _dbg,
+                    transform=self._poster_transform())
 
         if getattr(self.config, 'sync_background', True) and data.get('background_url'):
             has_art = isinstance(getattr(plex_item, 'art', None), str) and bool(plex_item.art)
@@ -1858,7 +1859,21 @@ class SyncWorker:
             result.add_warning('performers', e)
             return False
 
-    def _upload_image(self, plex_item, url: str, upload_fn, field_name: str, result, _dbg: bool):
+    def _poster_transform(self):
+        """The function that turns a screenshot into a poster, or None to upload it as is."""
+        if getattr(self.config, 'poster_style', 'fit') != 'fit':
+            return None
+        from plex import collection_art
+        if not collection_art.available():
+            if not getattr(self, '_warned_no_pillow', False):
+                log_warn("poster_style is 'fit' but Pillow is not installed; "
+                         "uploading screenshots as they are (Plex will crop them)")
+                self._warned_no_pillow = True
+            return None
+        return collection_art.fit_poster
+
+    def _upload_image(self, plex_item, url: str, upload_fn, field_name: str, result, _dbg: bool,
+                      transform=None):
         """Download image from Stash and upload to Plex.
 
         Args:
@@ -1868,11 +1883,19 @@ class SyncWorker:
             field_name: Field name for result tracking ('poster' or 'background')
             result: PartialSyncResult to record outcome
             _dbg: Debug logging flag
+            transform: Optional function from image bytes to new image bytes
+                (None when it can't read them, and the original is uploaded)
         """
         try:
             if _dbg:
                 log_info(f"[DEBUG] Fetching {field_name} image from Stash")
             image_data = self._fetch_stash_image(url)
+            if image_data and transform is not None:
+                transformed = transform(image_data)
+                if transformed:
+                    image_data = transformed
+                else:
+                    log_debug(f"Could not reshape {field_name} image, uploading it unchanged")
             if image_data:
                 import tempfile
                 import os

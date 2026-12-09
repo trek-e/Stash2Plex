@@ -1,14 +1,16 @@
 """
 Poster images built from Stash artwork.
 
-Plex shows posters at 2:3. Stash gives studio logos of any shape, which Plex
-crops to fill the frame. The helpers here make 2:3 JPEGs instead:
+Plex shows posters at 2:3. Stash gives landscape screenshots and studio logos
+of any shape, which Plex crops to fill the frame. The helpers here make 2:3
+JPEGs instead:
 
+- fit_poster: the whole screenshot over a blurred, darkened copy of itself.
 - logo_poster: a studio logo centred on a solid card.
 - text_card: a name written on a solid card, for studios without a usable logo.
 
 Pillow is an optional dependency. When it cannot be imported, available()
-returns False and collections keep Plex's own poster.
+returns False and callers fall back to the unmodified image (or no poster).
 Every builder returns None when it can't make an image (unreadable input such
 as an SVG logo, no font with the name's letters, an image too large to
 decode), and never raises.
@@ -18,7 +20,7 @@ import hashlib
 import io
 from typing import Optional
 
-Image = ImageDraw = ImageFont = ImageOps = None
+Image = ImageDraw = ImageFilter = ImageFont = ImageOps = None
 _PIL_ERROR: Optional[str] = 'not loaded'
 
 
@@ -27,11 +29,11 @@ def refresh() -> bool:
 
     Called at import, and again after Pillow is installed while running.
     """
-    global Image, ImageDraw, ImageFont, ImageOps, _PIL_ERROR
+    global Image, ImageDraw, ImageFilter, ImageFont, ImageOps, _PIL_ERROR
     if _PIL_ERROR is None:
         return True
     try:
-        from PIL import Image, ImageDraw, ImageFont, ImageOps  # noqa: F811
+        from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps  # noqa: F811
         _PIL_ERROR = None
     except ImportError as e:  # pragma: no cover - exercised only without Pillow
         _PIL_ERROR = str(e)
@@ -102,6 +104,26 @@ def _scaled(img, box, max_scale: Optional[float] = None):
     if max_scale is not None:
         scale = min(scale, max_scale)
     return img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+
+
+def fit_poster(data: bytes, size=POSTER_SIZE) -> Optional[bytes]:
+    """The whole image centred on a blurred, darkened copy of itself."""
+    shot = _open(data, size)
+    if shot is None:
+        return None
+    try:
+        shot = shot.convert('RGB')
+        bg = ImageOps.fit(shot, size).filter(ImageFilter.GaussianBlur(40))
+        bg = Image.blend(bg, Image.new('RGB', size, 'black'), 0.35)
+        # Scale the screenshot to the poster's width (or height, if it's
+        # tall), enlarging small screenshots too, so it never sits as a
+        # postage stamp.
+        fg = _scaled(shot, size)
+        bg.paste(fg, ((size[0] - fg.width) // 2, (size[1] - fg.height) // 2))
+        return _to_jpeg(bg)
+    except Exception as e:
+        log_debug(f"Could not build fit poster: {e}")
+        return None
 
 
 def logo_poster(data: bytes, name: str, size=POSTER_SIZE, margin: int = 80) -> Optional[bytes]:

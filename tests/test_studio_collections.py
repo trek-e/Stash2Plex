@@ -1,4 +1,4 @@
-"""Tests for studio/network collections and collection artwork."""
+"""Tests for studio/network collections, collection artwork and scene poster style."""
 
 import io
 import json
@@ -144,6 +144,20 @@ class TestCollectionArt:
         assert collection_art.card_colour('Brazzers') == collection_art.card_colour('BRAZZERS')
         assert collection_art.card_colour('Brazzers').startswith('#')
 
+    def test_fit_poster_is_portrait_jpeg(self):
+        assert jpeg_size(collection_art.fit_poster(png(1920, 1080))) == ('JPEG', (1000, 1500))
+
+    def test_fit_poster_keeps_the_whole_screenshot_visible(self):
+        poster = Image.open(io.BytesIO(collection_art.fit_poster(png(1920, 1080, (255, 0, 0, 255)))))
+        # Centre is the screenshot itself; the top edge is darkened backdrop.
+        r, g, b = poster.getpixel((500, 750))
+        assert r > 200 and g < 40
+        assert poster.getpixel((500, 5))[0] < r
+
+    def test_fit_poster_enlarges_small_screenshots_to_full_width(self):
+        poster = Image.open(io.BytesIO(collection_art.fit_poster(png(320, 180, (255, 0, 0, 255)))))
+        assert poster.getpixel((5, 750))[0] > 200 and poster.getpixel((995, 750))[0] > 200
+
     def test_logo_poster_is_portrait_jpeg(self):
         assert jpeg_size(collection_art.logo_poster(png(600, 200), 'Site: X')) == ('JPEG', (1000, 1500))
 
@@ -155,6 +169,7 @@ class TestCollectionArt:
     @pytest.mark.parametrize('data', [SVG, b'', b'not an image'])
     def test_unreadable_images_give_none(self, data):
         assert collection_art.logo_poster(data, 'X') is None
+        assert collection_art.fit_poster(data) is None
 
     def test_text_card_is_portrait_jpeg(self):
         assert jpeg_size(collection_art.text_card('Brazzers')) == ('JPEG', (1000, 1500))
@@ -237,6 +252,7 @@ class TestCollectionArt:
         with patch.object(collection_art.Image, 'new', side_effect=MemoryError()):
             assert collection_art.text_card('Brazzers') is None
             assert collection_art.logo_poster(logo, 'X') is None
+            assert collection_art.fit_poster(logo) is None
 
     def test_exif_rotation_is_applied(self):
         img = Image.new('RGB', (400, 200), 'red')
@@ -249,7 +265,7 @@ class TestCollectionArt:
     def test_nothing_is_built_without_pillow(self):
         with patch.object(collection_art, '_PIL_ERROR', 'No module named PIL'):
             assert collection_art.available() is False
-            assert collection_art.logo_poster(png(10, 10), 'X') is None
+            assert collection_art.fit_poster(png(10, 10)) is None
             assert collection_art.text_card('X') is None
 
 
@@ -1112,6 +1128,53 @@ class TestWorkerCollections:
 
 
 # =============================================================================
+# Scene poster style
+# =============================================================================
+
+class TestPosterStyle:
+
+    def _upload(self, worker, style, image):
+        from validation.errors import PartialSyncResult
+        worker.config.poster_style = style
+        seen = {}
+        upload = MagicMock(side_effect=lambda filepath: seen.update(data=open(filepath, 'rb').read()))
+        with patch.object(worker, '_fetch_stash_image', return_value=image):
+            worker._upload_image(MagicMock(), 'http://stash/shot.jpg', upload, 'poster',
+                                 PartialSyncResult(), False, transform=worker._poster_transform())
+        return seen['data']
+
+    def test_fit_makes_a_portrait_poster(self, worker):
+        assert jpeg_size(self._upload(worker, 'fit', png(1920, 1080))) == ('JPEG', (1000, 1500))
+
+    def test_crop_uploads_the_screenshot_unchanged(self, worker):
+        shot = png(1920, 1080)
+        assert self._upload(worker, 'crop', shot) == shot
+
+    def test_unreadable_screenshot_is_uploaded_unchanged(self, worker):
+        assert self._upload(worker, 'fit', b'not an image') == b'not an image'
+
+    def test_fit_without_pillow_warns_once_and_uploads_unchanged(self, worker):
+        worker.config.poster_style = 'fit'
+        with patch.object(collection_art, '_PIL_ERROR', 'missing'), \
+                patch('worker.processor.log_warn') as warn:
+            assert worker._poster_transform() is None
+            assert worker._poster_transform() is None
+        assert warn.call_count == 1
+
+    def test_update_metadata_uses_the_transform(self, worker):
+        worker.config.sync_master = True
+        worker.config.sync_poster = True
+        worker.config.sync_background = False
+        worker.config.poster_style = 'fit'
+        item = _item()
+        item.thumb = None
+        with patch.object(worker, '_build_core_edits', return_value={}), \
+                patch.object(worker, '_upload_image') as upload:
+            worker._update_metadata(item, {'poster_url': 'http://stash/shot.jpg'})
+        assert upload.call_args.kwargs['transform'] is collection_art.fit_poster
+
+
+# =============================================================================
 # Settings
 # =============================================================================
 
@@ -1124,8 +1187,8 @@ class TestSettings:
     def test_defaults_keep_existing_collections(self):
         c = self._config()
         assert (c.collection_site_prefix, c.collection_network, c.collection_network_prefix,
-                c.collection_details, c.collection_text_posters,
-                c.collection_sort_ignore_prefix) == ('', False, '', True, False, False)
+                c.collection_details, c.collection_text_posters, c.collection_sort_ignore_prefix,
+                c.poster_style) == ('', False, '', True, False, False, 'fit')
 
     @pytest.mark.parametrize('raw, expected', [
         ('Site:', 'Site: '), ('Site: ', 'Site: '), ('  Site:   ', 'Site: '), ('', ''), ('   ', ''), (None, ''),
@@ -1137,6 +1200,15 @@ class TestSettings:
         with pytest.raises(Exception):
             self._config(collection_network_prefix=5)
 
+    @pytest.mark.parametrize('raw, expected', [('fit', 'fit'), (' CROP ', 'crop'), ('', 'fit'), (None, 'fit')])
+    def test_poster_style(self, raw, expected):
+        assert self._config(poster_style=raw).poster_style == expected
+
+    def test_bad_poster_style_falls_back_to_fit(self):
+        with patch('validation.config.log_warn') as warn:
+            assert self._config(poster_style='stretch').poster_style == 'fit'
+        assert "'stretch'" in warn.call_args.args[0]
+
     @pytest.mark.parametrize('field', ['collection_network', 'collection_details',
                                        'collection_text_posters', 'collection_sort_ignore_prefix'])
     def test_boolean_strings(self, field):
@@ -1147,4 +1219,4 @@ class TestSettings:
         with patch('validation.config.log_info') as info:
             self._config(collection_site_prefix='Site:').log_config()
         logged = ' '.join(str(c.args[0]) for c in info.call_args_list)
-        assert "site_prefix='Site: '" in logged
+        assert "site_prefix='Site: '" in logged and 'Scene poster style: fit' in logged

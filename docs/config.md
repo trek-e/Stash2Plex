@@ -438,6 +438,29 @@ sync_master: false
 
 > **Note:** Title and file path are always synced (required for matching) and cannot be toggled off.
 
+### poster_style
+
+| Property | Value |
+|----------|-------|
+| Type | string |
+| Default | `fit` |
+| Options | `fit`, `crop` |
+
+How a scene's screenshot becomes its poster. Plex shows posters in portrait
+(2:3), and Stash screenshots are usually landscape.
+
+- **fit:** the whole screenshot, centred on a blurred and darkened copy of
+  itself. Nothing is cut off.
+- **crop:** the screenshot is uploaded as it is and Plex crops the middle of it.
+  This was the only behaviour before `poster_style` existed.
+
+`fit` needs the Pillow package. The plugin installs it during task runs
+(never from hooks) when a setting needs it. If Pillow can't be installed, the
+plugin logs a warning, uploads screenshots as they are, and tries again a day
+later.
+
+A value other than `fit` or `crop` is logged as a warning and treated as `fit`.
+
 ---
 
 ## Collection Settings
@@ -510,10 +533,9 @@ two libraries has two collections, each dressed on its own. With
 `preserve_plex_edits` on, scenes keep the collections they are in, and those
 collections are still dressed.
 
-Posters need the Pillow package. The plugin installs it during task runs
-(never from hooks) while `collection_details` is on. If Pillow can't be
-installed, the plugin logs a warning and tries again a day later; meanwhile
-collections keep Plex's poster and still get their summary.
+Posters need the Pillow package; see [poster_style](#poster_style) for how it
+is installed. Without it, collections keep Plex's poster and still get their
+summary.
 
 Name posters use Pillow's built-in font for plain Latin names. For other
 letters (accents, Cyrillic, Chinese, Japanese and so on), they use a system
@@ -615,6 +637,7 @@ Stash2Plex validates your configuration on startup. Invalid settings log errors 
 | reconcile_interval | Must be one of: never, hourly, daily, weekly |
 | reconcile_scope | Must be one of: all, 24h, 7days |
 | collection_site_prefix, collection_network_prefix | Text; one space is added after a non-empty prefix |
+| poster_style | `fit` or `crop`; anything else logs a warning and uses `fit` |
 
 ---
 

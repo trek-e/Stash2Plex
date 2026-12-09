@@ -201,6 +201,10 @@ settings:
     displayName: "Sort Collections Without Prefix"
     description: "Sort prefixed collections by name alone, so 'Site: Brazzers' sorts under B. Default: false (prefixed collections group together)"
     type: BOOLEAN
+  poster_style:
+    displayName: "Scene Poster Style"
+    description: "fit: show the whole screenshot on a blurred backdrop (default). crop: upload the screenshot as is and let Plex crop it to a portrait poster."
+    type: STRING
   trigger_plex_scan:
     displayName: "Trigger Plex Scan"
     description: "Trigger Plex library scan when Stash identifies a new scene (default: false)"

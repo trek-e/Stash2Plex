@@ -187,6 +187,7 @@ Control which metadata fields sync from Stash to Plex. All `sync_*` settings are
 | `collection_details` | boolean | `true` | Collection summary and logo poster from Stash |
 | `collection_text_posters` | boolean | `false` | Name poster for studios without a usable logo |
 | `collection_sort_ignore_prefix` | boolean | `false` | Sort prefixed collections by name alone |
+| `poster_style` | string | `fit` | Scene posters: `fit` (whole screenshot) or `crop` |
 
 See [Configuration Reference](docs/config.md) for detailed documentation of all settings.
 

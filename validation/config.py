@@ -169,6 +169,12 @@ class Stash2PlexConfig(BaseModel):
         description="Sort prefixed collections by the name without the prefix, so "
                     "'Site: Brazzers' sorts under B"
     )
+    poster_style: str = Field(
+        default="fit",
+        description="How a scene's screenshot becomes its portrait poster: 'fit' shows "
+                    "the whole screenshot on a blurred backdrop, 'crop' leaves the "
+                    "cropping to Plex"
+    )
 
     # Plex library scan trigger
     trigger_plex_scan: bool = Field(
@@ -326,6 +332,22 @@ class Stash2PlexConfig(BaseModel):
         v = v.strip()
         return f"{v} " if v else ""
 
+    @field_validator('poster_style', mode='before')
+    @classmethod
+    def validate_poster_style(cls, v):
+        """poster_style is fit or crop; anything else means fit.
+
+        A typo shouldn't stop the whole plugin, so it is warned about and
+        the default used instead.
+        """
+        valid = ('fit', 'crop')
+        if v is None or (isinstance(v, str) and v.strip() == ''):
+            return 'fit'
+        if isinstance(v, str) and v.strip().lower() in valid:
+            return v.strip().lower()
+        log_warn(f"poster_style must be 'fit' or 'crop', got {v!r}; using 'fit'")
+        return 'fit'
+
     @field_validator(
         'strict_matching', 'preserve_plex_edits',
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline',
@@ -401,6 +423,7 @@ class Stash2PlexConfig(BaseModel):
                 f"text_posters={self.collection_text_posters}, "
                 f"sort_ignore_prefix={self.collection_sort_ignore_prefix}"
             )
+        log_info(f"Scene poster style: {self.poster_style}")
 
 
 def accepted_setting_names() -> set[str]:
