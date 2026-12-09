@@ -138,6 +138,35 @@ def image_kind(data: bytes) -> Optional[str]:
     return None
 
 
+# Formats every part of Plex reads; its UltraBlurProcessor can't decode WebP
+# ("Failed to decode image data"), and Stash keeps scraped covers as WebP.
+_PLEX_SAFE_IMAGE_KINDS = ('jpeg', 'png')
+
+
+def to_jpeg(data: bytes) -> Optional[bytes]:
+    """Re-encode an image as JPEG, or None if Pillow is missing or can't read it."""
+    try:
+        from io import BytesIO
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(BytesIO(data)) as img:
+            img.seek(0)
+            if img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
+                rgba = img.convert('RGBA')
+                flat = Image.new('RGB', rgba.size, (0, 0, 0))
+                flat.paste(rgba, mask=rgba.split()[-1])
+                img = flat
+            elif img.mode != 'RGB':
+                img = img.convert('RGB')
+            out = BytesIO()
+            img.save(out, format='JPEG', quality=92)
+            return out.getvalue()
+    except Exception:
+        return None
+
+
 def _describe_non_image(data: bytes) -> str:
     if data[4:8] == b'ftyp':
         return 'an MP4 video'
@@ -1918,6 +1947,15 @@ class SyncWorker:
                 log_warn(f" Not uploading {field_name}: Stash returned {what}, not an image (url={safe_url})")
                 result.add_warning(field_name, ValueError(f"Stash returned {what}, not an image"))
             elif image_data:
+                kind = image_kind(image_data)
+                if kind not in _PLEX_SAFE_IMAGE_KINDS:
+                    converted = to_jpeg(image_data)
+                    if converted:
+                        log_debug(f"Converted {field_name} from {kind} to JPEG for Plex")
+                        image_data = converted
+                    else:
+                        log_debug(f"Uploading {field_name} as {kind} (Pillow unavailable or can't read it); "
+                                  f"Plex may log 'Failed to decode image data' for it")
                 import tempfile
                 import os
                 with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as f:

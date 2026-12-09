@@ -1380,6 +1380,62 @@ class TestBackgroundIsAnImage:
         assert {'poster', 'background'} <= {w.field_name for w in result.warnings}
 
 
+class TestWebpConvertedToJpeg:
+    """Plex's UltraBlurProcessor can't decode WebP, so it's sent as JPEG."""
+
+    @staticmethod
+    def _image(fmt, mode='RGB'):
+        from io import BytesIO
+        from PIL import Image
+        out = BytesIO()
+        Image.new(mode, (30, 20), (200, 10, 10, 128) if mode == 'RGBA' else (200, 10, 10)).save(out, format=fmt)
+        return out.getvalue()
+
+    def test_to_jpeg(self):
+        from worker.processor import to_jpeg, image_kind
+        assert image_kind(to_jpeg(self._image('WEBP'))) == 'jpeg'
+        assert image_kind(to_jpeg(self._image('WEBP', 'RGBA'))) == 'jpeg'
+        assert image_kind(to_jpeg(self._image('GIF'))) == 'jpeg'
+        assert to_jpeg(b'RIFF\x00\x00\x00\x00WEBPgarbage') is None
+
+    def test_to_jpeg_without_pillow(self, monkeypatch):
+        import builtins
+        from worker.processor import to_jpeg
+        webp = self._image('WEBP')
+        real_import = builtins.__import__
+
+        def no_pil(name, *args, **kwargs):
+            if name == 'PIL' or name.startswith('PIL.'):
+                raise ImportError(name)
+            return real_import(name, *args, **kwargs)
+        monkeypatch.setattr(builtins, '__import__', no_pil)
+        assert to_jpeg(webp) is None
+
+    def test_upload_sends_jpeg_for_webp(self, tmp_path):
+        from worker.processor import SyncWorker, image_kind
+        worker = SyncWorker.__new__(SyncWorker)
+        worker.config = MagicMock(stash_url=None)
+        worker._fetch_stash_image = MagicMock(return_value=self._image('WEBP'))
+        sent = []
+        upload = MagicMock(side_effect=lambda filepath: sent.append(open(filepath, 'rb').read()))
+        result = MagicMock()
+        worker._upload_image(MagicMock(), 'http://stash/scene/1/screenshot', upload, 'background', result, False)
+        assert len(sent) == 1 and image_kind(sent[0]) == 'jpeg'
+        result.add_success.assert_called_once_with('background')
+
+    def test_upload_keeps_jpeg_and_png_as_they_are(self):
+        from worker.processor import SyncWorker
+        for fmt in ('JPEG', 'PNG'):
+            data = self._image(fmt)
+            worker = SyncWorker.__new__(SyncWorker)
+            worker.config = MagicMock(stash_url=None)
+            worker._fetch_stash_image = MagicMock(return_value=data)
+            sent = []
+            upload = MagicMock(side_effect=lambda filepath: sent.append(open(filepath, 'rb').read()))
+            worker._upload_image(MagicMock(), 'http://stash/x', upload, 'poster', MagicMock(), False)
+            assert sent == [data]
+
+
 class TestImageHelpers:
     @pytest.mark.parametrize('data,kind', [
         (b'\xff\xd8\xff\xdb...', 'jpeg'),
