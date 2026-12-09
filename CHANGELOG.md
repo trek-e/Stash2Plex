@@ -5,6 +5,13 @@ All notable changes to Stash2Plex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Sync to Plex Buttons**: A **Sync to Plex** button in a scene's toolbar, and a **Sync N scenes to Plex** button while scenes are selected in any scene list, start a background job that queues just those scenes for Plex and processes the queue. They skip the "already synced" check, so a scene can be pushed again on demand.
+- **`sync_scenes` Task Mode**: Queues the scenes given in `scene_ids` (a list, one ID or a comma-separated string; up to 5000 per run), fetching them from Stash 100 at a time. The buttons above use it through `runPluginTask`.
+
 ## [1.6.11] - 2026-05-09
 
 ### Fixed

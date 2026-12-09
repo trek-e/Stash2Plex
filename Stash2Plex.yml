@@ -10,6 +10,13 @@ exec:
 
 interface: raw
 
+# "Sync to Plex" buttons: on a scene's page, and for the selected scenes in a list.
+ui:
+  javascript:
+    - ui/stash2plex-scene-sync.js
+  css:
+    - ui/stash2plex-scene-sync.css
+
 hooks:
   - name: Sync Scene to Plex
     description: Syncs scene metadata to Plex when a scene is manually updated

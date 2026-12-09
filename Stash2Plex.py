@@ -1628,8 +1628,147 @@ def handle_task(task_args: dict, stash=None):
         handler(task_args)
         return
 
+    if mode == 'sync_scenes':
+        handle_scene_sync(task_args.get('scene_ids'), stash)
+        return
+
     # Sync tasks require Stash connection
     handle_bulk_sync(mode, stash)
+
+
+# Most scene IDs one sync_scenes run accepts, and how many it fetches per query.
+_MAX_SYNC_SCENE_IDS = 5000
+_SCENE_ID_CHUNK = 100
+
+
+def _parse_scene_ids(raw) -> list:
+    """Turn the scene_ids argument into a list of unique positive ints.
+
+    Accepts a list (what the UI sends), a single ID, or a comma-separated
+    string, so the mode can also be driven by hand. Order is kept; anything
+    that isn't a positive whole number is dropped.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = raw.split(',')
+    elif not isinstance(raw, (list, tuple)):
+        raw = [raw]
+    ids, seen = [], set()
+    for value in raw:
+        if isinstance(value, bool):
+            continue
+        try:
+            scene_id = int(str(value).strip())
+        except (TypeError, ValueError):
+            continue
+        if scene_id > 0 and scene_id not in seen:
+            seen.add(scene_id)
+            ids.append(scene_id)
+    return ids
+
+
+def _fetch_scenes_by_ids(scene_ids: list, stash) -> list:
+    """Fetch the given scenes with _BATCH_FRAGMENT, a bounded chunk at a time.
+
+    Stash fails a whole findScenes(ids:) query when any one ID doesn't exist
+    (a scene deleted since it was selected), so a chunk that fails is fetched
+    again one scene at a time; findScene returns null for a missing scene.
+    A lone ID (the scene page's button) goes straight to findScene.
+    """
+    many = f"""
+        query Stash2PlexScenesById($ids: [ID!], $filter: FindFilterType) {{
+            findScenes(ids: $ids, filter: $filter) {{
+                scenes {{ {_BATCH_FRAGMENT} }}
+            }}
+        }}
+    """
+    one = f"""
+        query Stash2PlexSceneById($id: ID!) {{
+            findScene(id: $id) {{ {_BATCH_FRAGMENT} }}
+        }}
+    """
+    scenes = []
+    for start in range(0, len(scene_ids), _SCENE_ID_CHUNK):
+        chunk = [str(i) for i in scene_ids[start:start + _SCENE_ID_CHUNK]]
+        if len(chunk) > 1:
+            try:
+                data = stash.call_GQL(many, {
+                    'ids': chunk,
+                    'filter': {'per_page': len(chunk), 'page': 1},
+                }) or {}
+                scenes.extend((data.get('findScenes') or {}).get('scenes') or [])
+                continue
+            except Exception as e:
+                log_debug(f"Sync to Plex: batch fetch failed ({e}); fetching {len(chunk)} scenes one by one")
+        for scene_id in chunk:
+            scene = (stash.call_GQL(one, {'id': scene_id}) or {}).get('findScene')
+            if scene:
+                scenes.append(scene)
+    return scenes
+
+
+def handle_scene_sync(raw_ids, stash):
+    """Queue specific scenes for a Plex sync, chosen in the Stash UI.
+
+    This is the "Sync to Plex" button: unlike the bulk modes it skips the
+    already-synced check, because the user asked for these scenes by hand.
+    The caller's usual queue drain then processes the jobs.
+    """
+    from validation.scene_extractor import extract_scene_metadata, get_scene_file_path
+
+    if not stash:
+        log_error("No Stash connection available")
+        return
+
+    scene_ids = _parse_scene_ids(raw_ids)
+    if not scene_ids:
+        log_warn("Sync to Plex: no valid scene IDs given")
+        return
+    if len(scene_ids) > _MAX_SYNC_SCENE_IDS:
+        log_warn(
+            f"Sync to Plex: {len(scene_ids)} scenes requested, syncing the first "
+            f"{_MAX_SYNC_SCENE_IDS}; run it again for the rest"
+        )
+        scene_ids = scene_ids[:_MAX_SYNC_SCENE_IDS]
+
+    try:
+        scenes = _fetch_scenes_by_ids(scene_ids, stash)
+    except Exception as e:
+        log_error(f"Sync to Plex: could not fetch scenes from Stash: {e}")
+        return
+
+    found = {str(s.get('id')) for s in scenes if s.get('id')}
+    not_found = [i for i in scene_ids if str(i) not in found]
+
+    queued = already_queued = no_file = 0
+    for scene in scenes:
+        scene_id = scene.get('id')
+        if not scene_id:
+            continue
+        file_path = get_scene_file_path(scene)
+        if not file_path:
+            no_file += 1
+            continue
+        job_data = extract_scene_metadata(scene)
+        job_data['path'] = file_path
+        result = queue_manager.try_enqueue(int(scene_id), "metadata", job_data)
+        if result.enqueued:
+            queued += 1
+        else:
+            already_queued += 1
+
+    noun = "scene" if queued == 1 else "scenes"
+    parts = []
+    if already_queued:
+        parts.append(f"{already_queued} already in queue")
+    if no_file:
+        parts.append(f"{no_file} without files")
+    if not_found:
+        shown = ", ".join(str(i) for i in not_found[:10])
+        more = f" and {len(not_found) - 10} more" if len(not_found) > 10 else ""
+        parts.append(f"{len(not_found)} not found in Stash ({shown}{more})")
+    log_info(f"Sync to Plex: queued {queued} {noun}" + (f" ({'; '.join(parts)})" if parts else ""))
 
 
 def handle_bulk_sync(mode: str, stash):
