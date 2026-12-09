@@ -72,3 +72,63 @@ def test_recent_still_starts_from_stash():
     assert scenes == [{'id': '5'}]
     collect.assert_not_called()
     assert 'updated_at' in stash.find_scenes.call_args.kwargs['f']
+
+
+# --- sync_library: Sync All for named libraries (settings window "Sync now") ---
+
+def _cfg(libraries):
+    return SimpleNamespace(plex_libraries=libraries)
+
+
+def test_parse_library_names():
+    assert Stash2Plex._parse_library_names(None) == []
+    assert Stash2Plex._parse_library_names('A, B ,A') == ['A', 'B']
+    assert Stash2Plex._parse_library_names(['Movies (Archive)', ' ']) == ['Movies (Archive)']
+
+
+def test_handle_task_routes_sync_library():
+    with patch.object(Stash2Plex, 'handle_library_sync') as lib, \
+         patch.object(Stash2Plex, 'handle_bulk_sync') as bulk:
+        Stash2Plex.handle_task({'mode': 'sync_library', 'library': 'Gangbang'}, stash='S')
+    lib.assert_called_once_with('Gangbang', 'S')
+    bulk.assert_not_called()
+
+
+def test_sync_library_uses_only_that_library():
+    with patch.object(Stash2Plex, 'config', _cfg([])), \
+         patch('reconciliation.plex_first.collect', return_value=_result()) as collect, \
+         patch('plex.cache.MatchCache'), \
+         patch.object(Stash2Plex, 'queue_manager', MagicMock()):
+        Stash2Plex.handle_library_sync('Gangbang', MagicMock())
+    assert collect.call_args.kwargs['libraries'] == ['Gangbang']
+
+
+def test_sync_library_refuses_library_outside_plex_library():
+    with patch.object(Stash2Plex, 'config', _cfg(['Scenes'])), \
+         patch.object(Stash2Plex, 'handle_bulk_sync') as bulk, \
+         patch.object(Stash2Plex, 'log_error') as log_error:
+        Stash2Plex.handle_library_sync('Other', MagicMock())
+    bulk.assert_not_called()
+    assert 'plex_library' in log_error.call_args.args[0]
+
+
+def test_sync_library_keeps_the_configured_ones():
+    with patch.object(Stash2Plex, 'config', _cfg(['Scenes', 'More'])), \
+         patch.object(Stash2Plex, 'handle_bulk_sync') as bulk, \
+         patch.object(Stash2Plex, 'log_error'):
+        Stash2Plex.handle_library_sync(['Other', 'More'], 'S')
+    bulk.assert_called_once_with('all', 'S', libraries=['More'])
+
+
+def test_sync_library_without_name():
+    with patch.object(Stash2Plex, 'handle_bulk_sync') as bulk, \
+         patch.object(Stash2Plex, 'log_warn') as warn:
+        Stash2Plex.handle_library_sync('', MagicMock())
+    bulk.assert_not_called()
+    assert 'no library' in warn.call_args.args[0]
+
+
+def test_sync_library_is_not_a_management_mode():
+    import inspect
+    line = next(l for l in inspect.getsource(Stash2Plex.main).splitlines() if 'management_modes = {' in l)
+    assert "'sync_library'" not in line

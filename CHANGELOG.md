@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`sync_library` Task Mode**: Sync All for the Plex libraries named in `library` (one name, a list, or comma-separated). With `plex_library` set, only libraries in it are accepted, since the worker searches only those. Meant to be started with `runPluginTask`, e.g. from a settings window.
+
 ### Changed
 
 - **Whole-Library Tasks Start From Plex**: Sync All Scenes, Reconcile Library (All) and Reconcile Missing Metadata Only now list the files in the configured Plex libraries (paged), translate them with `plex_unmatched_path_map`, and look up only those scenes in Stash: Stash is paged by ID under the libraries' folders for IDs and paths, then full details are fetched for the matches 100 at a time. Before, they fetched every Stash scene in one request (with stashapi, `per_page: -1`), which on a large Stash could exhaust its memory, and queued scenes Plex doesn't have. With an empty `plex_library`, every movie and show library is used, as the worker does.

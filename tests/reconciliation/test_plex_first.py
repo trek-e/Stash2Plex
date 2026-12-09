@@ -186,3 +186,10 @@ class TestCollect:
         assert [s['id'] for s in result.scenes] == ['1']
         assert [e.library for e in result.plex_files['/x/a.mp4']] == ['A', 'B']
         assert len(stash.index_calls()) == 1  # duplicate folder searched once
+
+
+def test_collect_libraries_override_the_setting():
+    stash = FakeStash({})
+    with patch('plex.inventory.list_sections', return_value=[]) as ls:
+        collect(_config(plex_libraries=['A', 'B']), stash, 'id', libraries=['C'])
+    assert ls.call_args.kwargs['names'] == ['C']

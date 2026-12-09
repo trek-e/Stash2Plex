@@ -147,7 +147,7 @@ def fetch_scenes(stash, scene_ids: List[str], fragment: str,
 
 
 def collect(config, stash, fragment: str, unmatched_only: bool = False,
-            session=None) -> PlexFirstResult:
+            session=None, libraries: Optional[List[str]] = None) -> PlexFirstResult:
     """Stash scenes for the files in the configured Plex libraries.
 
     Args:
@@ -156,6 +156,7 @@ def collect(config, stash, fragment: str, unmatched_only: bool = False,
         stash: Stash interface with call_GQL.
         fragment: Scene fields to fetch for the matches.
         unmatched_only: Only Plex items its agent hasn't matched.
+        libraries: Library names to use instead of the plex_library setting.
     """
     from plex.inventory import list_sections, iter_files
     from shared_lib.prefix_path_map import parse_prefix_mappings, map_plex_to_stash
@@ -163,7 +164,7 @@ def collect(config, stash, fragment: str, unmatched_only: bool = False,
     timeout = float(getattr(config, 'plex_read_timeout', 30.0) or 30.0)
     mappings = parse_prefix_mappings(getattr(config, 'plex_unmatched_path_map', None))
     sections = list_sections(config.plex_url, config.plex_token,
-                             names=getattr(config, 'plex_libraries', None) or None,
+                             names=libraries or getattr(config, 'plex_libraries', None) or None,
                              session=session, timeout=timeout)
     libraries = [s.title for s in sections]
     if not sections:
