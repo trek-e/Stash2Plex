@@ -105,16 +105,24 @@ Stash2Plex provides 10 tasks accessible from **Settings > Plugins > Stash2Plex**
 
 | Task | Description |
 |------|-------------|
-| **Sync All Scenes** | Force sync all scenes to Plex (use sparingly) |
+| **Sync All Scenes** | Sync every scene whose file is in your Plex libraries (starts from Plex's list of files) |
 | **Sync Recent Scenes** | Sync scenes updated in the last 24 hours |
 | **View Queue Status** | Show pending queue, DLQ counts, and reconciliation history |
 | **Clear Pending Queue** | Remove all pending queue items |
 | **Clear Dead Letter Queue** | Remove all DLQ entries |
 | **Purge Old DLQ Entries** | Remove DLQ entries older than 30 days |
 | **Process Queue** | Process all pending items until empty (foreground, no timeout) |
-| **Reconcile Library (All)** | Detect and queue metadata gaps for all scenes |
+| **Reconcile Library (All)** | Detect and queue metadata gaps for every scene whose file is in Plex |
 | **Reconcile Library (Recent)** | Detect and queue metadata gaps for scenes updated in 24 hours |
 | **Reconcile Library (Last 7 Days)** | Detect and queue metadata gaps for scenes updated in 7 days |
+
+The tasks that cover a whole library (Sync All Scenes, Reconcile Library
+(All), Reconcile Missing Metadata Only) start from the list of files in your
+Plex libraries and look up only those scenes in Stash, so their cost follows
+the size of your Plex libraries, not of your Stash. If Plex and Stash see the
+files under different folders, set `plex_unmatched_path_map` so the two can be
+matched. Scenes in Stash that aren't in Plex at all are looked for only by
+Reconcile Library (Recent) and (Last 7 Days).
 
 ## Documentation
 

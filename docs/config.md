@@ -285,7 +285,7 @@ Detected gaps are automatically enqueued for sync through the normal queue pipel
 **Description:** Default scope for auto-reconciliation (how far back to check).
 
 **Behavior:**
-- **`all`**: Check every scene in Stash (slowest, most thorough)
+- **`all`**: Check every scene whose file is in your Plex libraries, starting from Plex's list of files (slowest, most thorough; doesn't look for scenes missing from Plex)
 - **`24h`** (default): Check scenes updated in the last 24 hours (fastest, good for regular intervals)
 - **`7days`**: Check scenes updated in the last 7 days (balanced)
 
@@ -304,7 +304,7 @@ Detected gaps are automatically enqueued for sync through the normal queue pipel
 **Description:** Include "missing from Plex" detection in reconciliation.
 
 **Behavior:**
-- **When true** (default): Reconciliation detects scenes in Stash that have no matching item in Plex.
+- **When true** (default): Reconciliation detects scenes in Stash that have no matching item in Plex. Only the date-limited scopes (Recent, Last 7 Days) do this; the whole-library scopes start from Plex's files, so every scene they check is in Plex.
 - **When false**: Skip missing-item detection entirely. Only detects empty metadata and stale syncs.
 
 **Use case:** Disable if your Stash library is a superset of your Plex library (i.e., Stash has scenes that intentionally aren't in Plex). This prevents "missing" gaps from flooding your queue with scenes that will never match.

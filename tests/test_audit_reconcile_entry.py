@@ -179,77 +179,78 @@ def test_l1_invalid_scene_id_skipped_gracefully(tmp_path):
 # =============================================================================
 
 
-def test_m1_missing_metadata_fetches_once_and_filters_empty_unmatched(tmp_path):
-    mock_stash = MagicMock()
-    mock_stash.find_scenes.return_value = [
-        {
-            "id": "1",
-            "title": "Scene 1",
-            "studio": {"name": "Studio"},
-            "files": [{"path": "/media/scene1.mp4"}],
-        }
-    ]
-    mock_config = MagicMock()
-    engine = GapDetectionEngine(mock_stash, mock_config, str(tmp_path), queue_manager=None)
+def test_m1_missing_metadata_starts_from_plex_unmatched_and_queues_gaps(tmp_path):
+    """missing_metadata lists only Plex's unmatched files, looks only those
+    up in Stash, and turns the ones with Stash metadata into gaps. (It used
+    to fetch every Stash scene first, and crashed on an undefined name once
+    any unmatched file was found.)"""
+    from plex.inventory import PlexFile
+    from reconciliation.plex_first import PlexFirstResult
 
-    with patch.object(engine, "_fetch_plex_unmatched_paths", return_value=set()) as mock_fetch:
+    with_metadata = {"id": "1", "title": "Scene 1", "studio": {"name": "Studio"},
+                     "files": [{"path": "/media/scene1.mp4"}]}
+    bare = {"id": "2", "title": "Scene 2", "files": [{"path": "/media/scene2.mp4"}]}
+    listing = PlexFirstResult(
+        scenes=[with_metadata, bare],
+        plex_files={
+            "/media/scene1.mp4": [PlexFile("Movies", "/library/metadata/1", "/media/scene1.mp4", {})],
+            "/media/scene2.mp4": [PlexFile("Movies", "/library/metadata/2", "/media/scene2.mp4", {})],
+        },
+        plex_file_count=2, not_in_stash=0, libraries=["Movies"],
+    )
+    mock_stash = MagicMock()
+    engine = GapDetectionEngine(mock_stash, MagicMock(), str(tmp_path), queue_manager=None)
+
+    with patch("reconciliation.plex_first.collect", return_value=listing) as collect:
         result = engine.run(scope="missing_metadata")
 
-        mock_fetch.assert_called_once()
-        assert result.scenes_checked == 0
-        assert result.total_gaps == 0
+    collect.assert_called_once()
+    assert collect.call_args.kwargs["unmatched_only"] is True
+    mock_stash.find_scenes.assert_not_called()
+    assert result.errors == []
+    assert result.scenes_checked == 2
+    assert result.empty_metadata_count == 1
 
 
 # =============================================================================
-# M2: _fetch_plex_unmatched_paths uses X-Plex-Token header & pagination
+# M2: the Plex listing sends the token in a header and follows pagination
 # =============================================================================
 
 
-def test_m2_fetch_plex_unmatched_paths_header_and_pagination(tmp_path):
-    mock_config = MagicMock()
-    mock_config.plex_url = "http://plex.local:32400"
-    mock_config.plex_token = "secret-token-xyz"
-    mock_config.plex_unmatched_path_map = ""
-
-    engine = GapDetectionEngine(MagicMock(), mock_config, str(tmp_path), queue_manager=None)
+def test_m2_plex_listing_header_and_pagination():
+    from plex.inventory import PlexSection, iter_files
 
     page1_xml = (
         b'<MediaContainer size="1" totalSize="2" offset="0">'
-        b'<Video><Media><Part file="/media/p1.mp4"/></Media></Video>'
+        b'<Video ratingKey="1"><Media><Part file="/media/p1.mp4"/></Media></Video>'
         b'</MediaContainer>'
     )
     page2_xml = (
         b'<MediaContainer size="1" totalSize="2" offset="1">'
-        b'<Video><Media><Part file="/media/p2.mp4"/></Media></Video>'
+        b'<Video ratingKey="2"><Media><Part file="/media/p2.mp4"/></Media></Video>'
         b'</MediaContainer>'
     )
+    seen = []
 
-    seen_requests = []
-
-    def fake_urlopen(req, timeout=30):
-        seen_requests.append(req)
-        qs = urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)
-        start = int(qs["X-Plex-Container-Start"][0])
+    def fake_get(url, params=None, headers=None, timeout=None):
+        seen.append((url, dict(params), dict(headers)))
         resp = MagicMock()
-        resp.__enter__ = Mock(return_value=resp)
-        resp.__exit__ = Mock(return_value=False)
-        resp.read.return_value = page1_xml if start == 0 else page2_xml
+        resp.content = page1_xml if params["X-Plex-Container-Start"] == 0 else page2_xml
         return resp
 
-    mock_section = MagicMock()
-    mock_section.key = "1"
+    session = MagicMock()
+    session.get.side_effect = fake_get
+    section = PlexSection("1", "Movies", "movie", ["/media"])
+    files = list(iter_files("http://plex.local:32400", "secret-token-xyz", [section],
+                            unmatched_only=True, session=session, page_size=1))
 
-    with patch.object(engine, "_connect_to_plex", return_value=MagicMock()), \
-         patch.object(engine, "_get_library_sections", return_value={"Movies": mock_section}), \
-         patch("urllib.request.urlopen", side_effect=fake_urlopen):
-
-        paths = engine._fetch_plex_unmatched_paths()
-
-    assert paths == {"/media/p1.mp4", "/media/p2.mp4"}
-    assert len(seen_requests) == 2
-    for req in seen_requests:
-        assert "X-Plex-Token" not in req.full_url
-        assert req.get_header("X-plex-token") == "secret-token-xyz"
+    assert [f.path for f in files] == ["/media/p1.mp4", "/media/p2.mp4"]
+    assert len(seen) == 2
+    for url, params, headers in seen:
+        assert "secret-token-xyz" not in url
+        assert "X-Plex-Token" not in params
+        assert headers["X-Plex-Token"] == "secret-token-xyz"
+        assert params["unmatched"] == 1
 
 
 # =============================================================================

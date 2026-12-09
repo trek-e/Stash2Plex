@@ -1715,10 +1715,15 @@ _BATCH_FRAGMENT = """
 
 
 def _fetch_scenes_for_sync(mode: str, stash) -> list:
-    """Fetch scenes from Stash based on sync mode."""
+    """Fetch scenes from Stash based on sync mode.
+
+    'all' starts from the files in the configured Plex libraries and fetches
+    only the Stash scenes for those (reconciliation.plex_first): only files
+    Plex has can be synced, and asking Stash for every scene at once can
+    exhaust its memory on a large library.
+    """
     if mode == 'all':
-        log_info("Fetching all scenes...")
-        return stash.find_scenes(fragment=_BATCH_FRAGMENT) or []
+        return _plex_first_scenes(stash)
 
     import datetime
     yesterday = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1727,6 +1732,54 @@ def _fetch_scenes_for_sync(mode: str, stash) -> list:
         f={"updated_at": {"value": yesterday, "modifier": "GREATER_THAN"}},
         fragment=_BATCH_FRAGMENT
     ) or []
+
+
+def _plex_first_scenes(stash) -> list:
+    """Stash scenes for the files in Plex, with the match cache primed."""
+    from reconciliation.plex_first import collect
+
+    if config is None:
+        log_error("Plugin not configured; cannot list Plex libraries")
+        return []
+    log_info("Listing the files in Plex and finding them in Stash...")
+    try:
+        result = collect(config, stash, _BATCH_FRAGMENT)
+    except Exception as e:
+        log_error(f"Could not list Plex's files or find them in Stash: {e}")
+        return []
+    _prime_match_cache(result)
+    return result.scenes
+
+
+def _prime_match_cache(result) -> None:
+    """Record which Plex item holds each scene's file, as found in the listing,
+    so the worker fetches that item directly instead of searching for it.
+    A wrong entry is dropped by the matcher the first time it fails."""
+    from reconciliation.plex_first import normalize_path
+    try:
+        from plex.cache import MatchCache
+        cache = MatchCache(get_plugin_data_dir())
+    except Exception as e:
+        log_debug(f"Match cache unavailable, not priming it: {e}")
+        return
+    primed = 0
+    try:
+        for scene in result.scenes:
+            files = scene.get('files') or []
+            path = files[0].get('path') if files else None
+            if not path:
+                continue
+            for entry in result.plex_files.get(normalize_path(path)) or []:
+                cache.set_match(entry.library, path, entry.key)
+                primed += 1
+    except Exception as e:
+        log_debug(f"Priming the match cache stopped early: {e}")
+    finally:
+        try:
+            cache.close()
+        except Exception:
+            pass
+    log_debug(f"Primed the match cache with {primed} Plex item(s)")
 
 
 def _is_already_synced(scene: dict, scene_id: int, timestamps: dict) -> bool:

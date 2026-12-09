@@ -18,7 +18,7 @@ hooks:
 
 tasks:
   - name: Sync All Scenes to Plex
-    description: Force sync all scenes to Plex (use sparingly - may take a long time)
+    description: Sync every scene whose file is in your Plex libraries (starts from Plex's list of files; scenes synced since their last change are skipped)
     defaultArgs:
       mode: all
   - name: Sync Recent Scenes to Plex
@@ -67,7 +67,7 @@ tasks:
     defaultArgs:
       mode: retry_not_found
   - name: Reconcile Library (All)
-    description: Detect and queue metadata gaps for all scenes (empty metadata, stale syncs, missing from Plex)
+    description: Detect and queue metadata gaps for every scene whose file is in Plex (empty metadata, stale syncs); starts from Plex's list of files
     defaultArgs:
       mode: reconcile_all
   - name: Reconcile Library (Recent)
@@ -75,7 +75,7 @@ tasks:
     defaultArgs:
       mode: reconcile_recent
   - name: Reconcile Missing Metadata Only
-    description: Detect and queue only scenes where Plex metadata is empty/missing (all scenes)
+    description: Detect and queue only scenes whose Plex item is unmatched (no metadata), starting from Plex's list of unmatched files
     defaultArgs:
       mode: reconcile_missing_metadata
   - name: Reconcile Library (Last 7 Days)

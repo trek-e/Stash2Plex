@@ -5,6 +5,18 @@ All notable changes to Stash2Plex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Whole-Library Tasks Start From Plex**: Sync All Scenes, Reconcile Library (All) and Reconcile Missing Metadata Only now list the files in the configured Plex libraries (paged), translate them with `plex_unmatched_path_map`, and look up only those scenes in Stash: Stash is paged by ID under the libraries' folders for IDs and paths, then full details are fetched for the matches 100 at a time. Before, they fetched every Stash scene in one request (with stashapi, `per_page: -1`), which on a large Stash could exhaust its memory, and queued scenes Plex doesn't have. With an empty `plex_library`, every movie and show library is used, as the worker does.
+- **Reconcile Library (All) Without Per-Scene Plex Lookups**: Plex's metadata for the empty-metadata check comes from the library listing. Scenes missing from Plex are no longer looked for in this scope (every scene it checks is in Plex); the Recent and Last 7 Days scopes still look for them.
+- **Sync All Primes the Match Cache**: Each scene's Plex item, as found in the listing, is stored in the match cache, so the worker fetches it directly instead of searching.
+
+### Fixed
+
+- **Reconcile Missing Metadata Only Crash**: It stopped with a `NameError` (`filtered_scenes`) whenever Plex reported unmatched files.
+
 ## [1.6.11] - 2026-05-09
 
 ### Fixed
