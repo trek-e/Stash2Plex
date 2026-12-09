@@ -9,9 +9,6 @@ and enqueue discovered gaps.
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import os
-import urllib.parse
-import urllib.request
-import xml.etree.ElementTree as ET
 from typing import Any, Optional, TYPE_CHECKING
 
 from reconciliation.detector import GapDetector, GapResult, has_meaningful_metadata
@@ -22,6 +19,64 @@ if TYPE_CHECKING:
 
 from shared.log import create_logger
 _, log_debug, log_info, log_warn, log_error = create_logger("Gap Engine")
+
+
+# Scene fields reconciliation needs (matches Stash2Plex._BATCH_FRAGMENT plus created_at).
+_SCENE_FRAGMENT = """
+            id
+            title
+            details
+            date
+            created_at
+            rating100
+            updated_at
+            files { path }
+            studio { name }
+            performers { name }
+            tags { name }
+            paths { screenshot preview }
+"""
+
+# Scopes that cover a whole library start from the files in Plex
+# (reconciliation.plex_first) instead of from every scene in Stash.
+PLEX_FIRST_SCOPES = ("all", "missing_metadata")
+
+
+def _sort_newest_first(scenes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Newest-first, so reconciliation prioritizes recently added files.
+
+    Primary key: created_at (date added to Stash). Fallback: metadata date.
+    """
+    def key(scene: dict[str, Any]) -> tuple[int, str, str]:
+        created = scene.get("created_at") or ""
+        date_val = scene.get("date") or ""
+        scene_id = str(scene.get("id") or "")
+        return (1 if created else 0, created, date_val or scene_id)
+
+    return sorted(scenes, key=key, reverse=True)
+
+
+def _plex_data_from_listing(scenes: list[dict[str, Any]], plex_first) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """Plex metadata per scene path, and the matched paths, from the listing.
+
+    When a file is in more than one library, an item with metadata wins,
+    so a scene only counts as empty when every copy in Plex is.
+    """
+    from reconciliation.plex_first import normalize_path
+
+    metadata: dict[str, dict[str, Any]] = {}
+    matched: set[str] = set()
+    for scene in scenes:
+        files = scene.get('files') or []
+        path = files[0].get('path') if files else None
+        if not path:
+            continue
+        entries = plex_first.plex_files.get(normalize_path(path)) or []
+        if not entries:
+            continue
+        matched.add(path)
+        metadata[path] = next((e.metadata for e in entries if e.metadata), entries[0].metadata)
+    return metadata, matched
 
 
 @dataclass
@@ -103,25 +158,20 @@ class GapDetectionEngine:
         """
         result = GapDetectionResult()
 
-        # Step 1: Fetch Stash scenes
+        # Step 1: Fetch the scenes to check. Whole-library scopes start from
+        # the files in Plex; the date-limited scopes from Stash's recent scenes.
+        plex_first = None
         try:
-            scenes = self._fetch_stash_scenes(scope)
+            if scope in PLEX_FIRST_SCOPES:
+                unmatched_only = scope == "missing_metadata" and os.getenv(
+                    "STASH2PLEX_RECONCILE_USE_PLEX_UNMATCHED", "1").lower() not in ("0", "false", "no")
+                plex_first = self._collect_plex_first(unmatched_only)
+                scenes = _sort_newest_first(plex_first.scenes)
+            else:
+                scenes = self._fetch_stash_scenes(scope)
 
             if scope == "missing_metadata":
-                use_unmatched = os.getenv("STASH2PLEX_RECONCILE_USE_PLEX_UNMATCHED", "1").lower() not in ("0", "false", "no")
-                if use_unmatched:
-                    unmatched_paths = self._fetch_plex_unmatched_paths()
-                    before = len(scenes)
-                    scenes = [
-                        s for s in scenes
-                        if (s.get('files') and s['files'][0].get('path') in unmatched_paths)
-                    ]
-                    log_info(
-                        f"Scope 'missing_metadata': filtered by Plex unmatched paths "
-                        f"{before} -> {len(scenes)}"
-                    )
-
-                # Optional cap after pre-filter (0 disables cap).
+                # Optional cap (0 disables cap).
                 cap = int(os.getenv("STASH2PLEX_RECONCILE_MAX_SCENES", "0") or "0")
                 if cap > 0 and len(scenes) > cap:
                     log_info(f"Scope 'missing_metadata': limiting to newest {cap} scenes (of {len(scenes)})")
@@ -133,7 +183,7 @@ class GapDetectionEngine:
                 return result
             log_info(f"Checking {len(scenes)} scenes for gaps")
         except Exception as e:
-            result.errors.append(f"Failed to fetch Stash scenes: {e}")
+            result.errors.append(f"Failed to fetch scenes: {e}")
             log_error(f"Failed to fetch scenes: {e}")
             return result
 
@@ -144,10 +194,10 @@ class GapDetectionEngine:
 
         plex_items_metadata: dict[str, dict[str, Any]] = {}
 
-        # Special path: missing_metadata mode is now driven directly by Plex
+        # Special path: missing_metadata mode is driven directly by Plex's
         # unmatched list (source of truth), not matcher/cache confidence.
         if scope == "missing_metadata":
-            # Build gap list directly from the unmatched-filtered candidate set
+            # Build gap list directly from the unmatched candidate set
             # that have meaningful Stash metadata to push.
             empty_gaps = []
             for scene in scenes:
@@ -166,7 +216,16 @@ class GapDetectionEngine:
 
             stale_gaps = []
             missing_gaps = []
-            scenes = filtered_scenes
+        elif plex_first is not None:
+            # Every scene here is in Plex, and the listing already carries
+            # each item's metadata: no per-scene Plex lookups needed.
+            plex_items_metadata, matched_paths = _plex_data_from_listing(scenes, plex_first)
+            empty_gaps = self.detector.detect_empty_metadata(scenes, plex_items_metadata)
+            stale_gaps = self.detector.detect_stale_syncs(scenes, sync_timestamps)
+            missing_gaps = []
+            if getattr(self.config, 'reconcile_missing', True):
+                log_info("Starting from Plex's files, so scenes missing from Plex aren't looked for; "
+                         "Reconcile Library (Recent) and (Last 7 Days) still do")
         else:
             # Step 3 & 4: Build Plex metadata and matched paths
             try:
@@ -218,61 +277,27 @@ class GapDetectionEngine:
         return result
 
     def _fetch_stash_scenes(self, scope: str) -> list[dict[str, Any]]:
-        """Fetch Stash scenes via GQL with scope filtering.
+        """Fetch the scenes added to Stash recently, newest first.
 
         Args:
-            scope: "all" or "recent" (last 24 hours)
+            scope: "recent" (added in the last 24 hours) or "recent_7days".
+                The whole-library scopes start from Plex instead
+                (see _collect_plex_first).
 
         Returns:
             List of scene dicts with all needed fields
         """
-        # Batch query fragment - matches Stash2Plex.py lines 799-811
-        fragment = """
-            id
-            title
-            details
-            date
-            created_at
-            rating100
-            updated_at
-            files { path }
-            studio { name }
-            performers { name }
-            tags { name }
-            paths { screenshot preview }
-        """
-
-        if scope == "recent":
-            # Last 24 hours by date added (created_at), not metadata update date
-            yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            log_debug(f"Fetching scenes added since {yesterday}")
-            scenes = self.stash.find_scenes(
-                f={"created_at": {"value": yesterday, "modifier": "GREATER_THAN"}},
-                fragment=fragment
-            )
-        elif scope == "recent_7days":
-            week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            log_debug(f"Fetching scenes added since {week_ago}")
-            scenes = self.stash.find_scenes(
-                f={"created_at": {"value": week_ago, "modifier": "GREATER_THAN"}},
-                fragment=fragment
-            )
-        else:  # "all"
-            log_debug("Fetching all scenes")
-            scenes = self.stash.find_scenes(fragment=fragment)
-
-        scenes = scenes or []
-
-        # Newest-first processing so reconciliation prioritizes recently added files.
-        # Primary key: created_at (date added to Stash). Fallback: metadata date.
-        def _scene_sort_key(scene: dict[str, Any]) -> tuple[int, str, str]:
-            created = scene.get("created_at") or ""
-            date_val = scene.get("date") or ""
-            scene_id = str(scene.get("id") or "")
-            return (1 if created else 0, created, date_val or scene_id)
-
-        scenes.sort(key=_scene_sort_key, reverse=True)
-        return scenes
+        days = {"recent": 1, "recent_7days": 7}.get(scope)
+        if days is None:
+            raise ValueError(f"Scope {scope!r} is not fetched from Stash")
+        # By date added (created_at), not metadata update date
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        log_debug(f"Fetching scenes added since {since}")
+        scenes = self.stash.find_scenes(
+            f={"created_at": {"value": since, "modifier": "GREATER_THAN"}},
+            fragment=_SCENE_FRAGMENT
+        )
+        return _sort_newest_first(scenes or [])
 
     def _connect_to_plex(self):
         """Connect to Plex server with error translation.
@@ -340,75 +365,14 @@ class GapDetectionEngine:
             raise Exception("No Plex libraries available")
         return sections
 
-    def _parse_unmatched_path_mappings(self) -> list[tuple[str, str]]:
-        """Parse plex_unmatched_path_map config into prefix pairs.
+    def _collect_plex_first(self, unmatched_only: bool):
+        """Stash scenes for the files in the configured Plex libraries.
 
-        Format: '/plex/prefix=>/stash/prefix; /plex2=>/stash2'
-
-        Delegates to shared_lib.prefix_path_map so this logic exists in one
-        place (also used by Stash2Plex.trigger_plex_scan_for_scene for the
-        reverse Stash->Plex translation).
+        Raises on a Plex or Stash error; run() records it and stops.
         """
-        from shared_lib.prefix_path_map import parse_prefix_mappings
-        return parse_prefix_mappings(getattr(self.config, 'plex_unmatched_path_map', None))
+        from reconciliation.plex_first import collect
 
-    def _map_unmatched_path_to_stash(self, plex_path: str, mappings: list[tuple[str, str]]) -> str:
-        """Apply configured prefix mapping from Plex path to Stash path."""
-        from shared_lib.prefix_path_map import map_plex_to_stash
-        return map_plex_to_stash(plex_path, mappings)
-
-    def _fetch_plex_unmatched_paths(self) -> set[str]:
-        """Fetch file paths from Plex sections where unmatched=1.
-
-        Returns:
-            Set of (optionally mapped) file paths for Stash-side comparison.
-        """
-        plex = self._connect_to_plex()
-        sections = self._get_library_sections(plex)
-        mappings = self._parse_unmatched_path_mappings()
-
-        out: set[str] = set()
-        for _, section in sections.items():
-            section_key = getattr(section, 'key', None)
-            if not section_key:
-                continue
-
-            page_size = 500
-            start = 0
-            while True:
-                params = {
-                    'unmatched': '1',
-                    'X-Plex-Container-Start': str(start),
-                    'X-Plex-Container-Size': str(page_size),
-                }
-                url = f"{self.config.plex_url.rstrip('/')}/library/sections/{section_key}/all?{urllib.parse.urlencode(params)}"
-                req = urllib.request.Request(
-                    url,
-                    headers={'X-Plex-Token': self.config.plex_token},
-                )
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    xml_data = resp.read()
-
-                root = ET.fromstring(xml_data)
-                for part in root.findall('.//Part'):
-                    p = part.attrib.get('file')
-                    if p:
-                        out.add(self._map_unmatched_path_to_stash(p, mappings))
-
-                total_size_str = root.attrib.get('totalSize')
-                size_str = root.attrib.get('size')
-                if total_size_str is None or size_str is None:
-                    break
-                total_size = int(total_size_str)
-                page_count = int(size_str)
-                start += page_count
-                if page_count <= 0 or start >= total_size:
-                    break
-
-        log_info(f"Plex unmatched pre-filter discovered {len(out)} file path(s)")
-        if mappings:
-            log_info(f"Applied {len(mappings)} unmatched path mapping rule(s)")
-        return out
+        return collect(self.config, self.stash, _SCENE_FRAGMENT, unmatched_only=unmatched_only)
 
     def _build_plex_data(
         self,

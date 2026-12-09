@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Settings Window**: A **Settings** button beside Stash2Plex in Settings > Plugins opens a window with the settings grouped into tabs, showing real defaults. It can sign in with Plex, pick a server and an address Stash can reach, choose libraries from a list, and detect the path map by finding Plex's files in Stash. Stash's plain list of settings is folded away behind a button.
 - **Settings Operations**: The plugin answers the window's requests (`settings_op`: `schema`, `probe`, `libraries`, `detect_path_map`) through Stash's `runPluginOperation`, without starting the queue or worker.
+- **`sync_library` Task Mode**: Sync All for the Plex libraries named in `library` (one name, a list, or comma-separated). With `plex_library` set, only libraries in it are accepted, since the worker searches only those. Meant to be started with `runPluginTask`, e.g. from a settings window.
+
+### Changed
+
+- **Whole-Library Tasks Start From Plex**: Sync All Scenes, Reconcile Library (All) and Reconcile Missing Metadata Only now list the files in the configured Plex libraries (paged), translate them with `plex_unmatched_path_map`, and look up only those scenes in Stash: Stash is paged by ID under the libraries' folders for IDs and paths, then full details are fetched for the matches 100 at a time. Before, they fetched every Stash scene in one request (with stashapi, `per_page: -1`), which on a large Stash could exhaust its memory, and queued scenes Plex doesn't have. With an empty `plex_library`, every movie and show library is used, as the worker does.
+- **Reconcile Library (All) Without Per-Scene Plex Lookups**: Plex's metadata for the empty-metadata check comes from the library listing. Scenes missing from Plex are no longer looked for in this scope (every scene it checks is in Plex); the Recent and Last 7 Days scopes still look for them.
+- **Sync All Primes the Match Cache**: Each scene's Plex item, as found in the listing, is stored in the match cache, so the worker fetches it directly instead of searching.
+
+### Fixed
+
+- **Reconcile Missing Metadata Only Crash**: It stopped with a `NameError` (`filtered_scenes`) whenever Plex reported unmatched files.
 
 ## [1.6.11] - 2026-05-09
 

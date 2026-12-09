@@ -1628,16 +1628,61 @@ def handle_task(task_args: dict, stash=None):
         handler(task_args)
         return
 
+    if mode == 'sync_library':
+        handle_library_sync(task_args.get('library'), stash)
+        return
+
     # Sync tasks require Stash connection
     handle_bulk_sync(mode, stash)
 
 
-def handle_bulk_sync(mode: str, stash):
+def _parse_library_names(raw) -> list:
+    """The library argument as a list of names: a list, or one name, or
+    several separated by commas (as plex_library takes them)."""
+    if raw is None:
+        return []
+    items = raw if isinstance(raw, (list, tuple)) else str(raw).split(',')
+    names = []
+    for item in items:
+        name = str(item).strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def handle_library_sync(raw_names, stash):
+    """Sync All, for the named Plex libraries only (the settings window's
+    "Sync now" button).
+
+    The worker only searches the libraries in plex_library when it is set,
+    so a library outside it is refused rather than queued to fail.
+    """
+    names = _parse_library_names(raw_names)
+    if not names:
+        log_warn("Sync library: no library name given")
+        return
+    configured = list(getattr(config, 'plex_libraries', None) or []) if config else []
+    if configured:
+        outside = [n for n in names if n not in configured]
+        if outside:
+            log_error(
+                f"Sync library: {', '.join(outside)} not in the plex_library setting, so "
+                f"the plugin doesn't update it; add it there first"
+            )
+            names = [n for n in names if n in configured]
+            if not names:
+                return
+    log_info(f"Syncing Plex library: {', '.join(names)}")
+    handle_bulk_sync('all', stash, libraries=names)
+
+
+def handle_bulk_sync(mode: str, stash, libraries=None):
     """Batch-query scenes from Stash and enqueue them for Plex sync.
 
     Args:
-        mode: 'all' for every scene, 'recent' for last 24 hours.
+        mode: 'all' for every scene in Plex, 'recent' for last 24 hours.
         stash: StashInterface for GQL queries.
+        libraries: With 'all', these Plex libraries instead of plex_library.
     """
     from validation.scene_extractor import extract_scene_metadata, get_scene_file_path
 
@@ -1646,7 +1691,7 @@ def handle_bulk_sync(mode: str, stash):
         return
 
     try:
-        scenes = _fetch_scenes_for_sync(mode, stash)
+        scenes = _fetch_scenes_for_sync(mode, stash, libraries=libraries)
         if not scenes:
             log_info("No scenes found to sync")
             return
@@ -1714,11 +1759,16 @@ _BATCH_FRAGMENT = """
 """
 
 
-def _fetch_scenes_for_sync(mode: str, stash) -> list:
-    """Fetch scenes from Stash based on sync mode."""
+def _fetch_scenes_for_sync(mode: str, stash, libraries=None) -> list:
+    """Fetch scenes from Stash based on sync mode.
+
+    'all' starts from the files in the configured Plex libraries and fetches
+    only the Stash scenes for those (reconciliation.plex_first): only files
+    Plex has can be synced, and asking Stash for every scene at once can
+    exhaust its memory on a large library.
+    """
     if mode == 'all':
-        log_info("Fetching all scenes...")
-        return stash.find_scenes(fragment=_BATCH_FRAGMENT) or []
+        return _plex_first_scenes(stash, libraries=libraries)
 
     import datetime
     yesterday = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1727,6 +1777,54 @@ def _fetch_scenes_for_sync(mode: str, stash) -> list:
         f={"updated_at": {"value": yesterday, "modifier": "GREATER_THAN"}},
         fragment=_BATCH_FRAGMENT
     ) or []
+
+
+def _plex_first_scenes(stash, libraries=None) -> list:
+    """Stash scenes for the files in Plex, with the match cache primed."""
+    from reconciliation.plex_first import collect
+
+    if config is None:
+        log_error("Plugin not configured; cannot list Plex libraries")
+        return []
+    log_info("Listing the files in Plex and finding them in Stash...")
+    try:
+        result = collect(config, stash, _BATCH_FRAGMENT, libraries=libraries)
+    except Exception as e:
+        log_error(f"Could not list Plex's files or find them in Stash: {e}")
+        return []
+    _prime_match_cache(result)
+    return result.scenes
+
+
+def _prime_match_cache(result) -> None:
+    """Record which Plex item holds each scene's file, as found in the listing,
+    so the worker fetches that item directly instead of searching for it.
+    A wrong entry is dropped by the matcher the first time it fails."""
+    from reconciliation.plex_first import normalize_path
+    try:
+        from plex.cache import MatchCache
+        cache = MatchCache(get_plugin_data_dir())
+    except Exception as e:
+        log_debug(f"Match cache unavailable, not priming it: {e}")
+        return
+    primed = 0
+    try:
+        for scene in result.scenes:
+            files = scene.get('files') or []
+            path = files[0].get('path') if files else None
+            if not path:
+                continue
+            for entry in result.plex_files.get(normalize_path(path)) or []:
+                cache.set_match(entry.library, path, entry.key)
+                primed += 1
+    except Exception as e:
+        log_debug(f"Priming the match cache stopped early: {e}")
+    finally:
+        try:
+            cache.close()
+        except Exception:
+            pass
+    log_debug(f"Primed the match cache with {primed} Plex item(s)")
 
 
 def _is_already_synced(scene: dict, scene_id: int, timestamps: dict) -> bool:
