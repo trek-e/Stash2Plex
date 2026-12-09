@@ -54,18 +54,44 @@ class TestStashToPlexCandidates:
         # One pooled Stash prefix seen by Plex under two disks
         mappings = parse_prefix_mappings('/mnt/disk1=>/data; /mnt/disk2=>/data; /mnt/other=>/elsewhere')
         result = stash_to_plex_candidates('/data/site/scene.mp4', mappings)
-        assert result == ['/data/site/scene.mp4', '/mnt/disk1/site/scene.mp4', '/mnt/disk2/site/scene.mp4']
+        assert result == ['/mnt/disk1/site/scene.mp4', '/mnt/disk2/site/scene.mp4']
+
+    def test_untranslated_path_only_when_no_mapping_applies(self):
+        mappings = parse_prefix_mappings('/mnt/p=>/data')
+        assert stash_to_plex_candidates('/data/x.mp4', mappings) == ['/mnt/p/x.mp4']
+        assert stash_to_plex_candidates('/other/x.mp4', mappings) == ['/other/x.mp4']
+
+    def test_prefix_matches_case_insensitively_on_a_boundary(self):
+        mappings = parse_prefix_mappings('/mnt/Media=>/Data')
+        assert stash_to_plex_candidates('/data/Site/x.mp4', mappings) == ['/mnt/Media/Site/x.mp4']
+        assert stash_to_plex_candidates('/database/x.mp4', mappings) == ['/database/x.mp4']
+
+    def test_empty_stash_prefix_is_ignored(self):
+        assert stash_to_plex_candidates('/data/x.mp4', [('/mnt/p', '')]) == ['/data/x.mp4']
 
     def test_backslashes_normalized_and_no_duplicates(self):
         mappings = parse_prefix_mappings('/plex=>/stash; /plex=>/stash')
-        assert stash_to_plex_candidates('\\stash\\x.mp4', mappings) == ['/stash/x.mp4', '/plex/x.mp4']
+        assert stash_to_plex_candidates('\\stash\\x.mp4', mappings) == ['/plex/x.mp4']
 
 
 class TestExpectedPathsAndItemMatch:
 
     def test_expected_paths_are_casefolded(self):
         expected = expected_plex_paths('/Data/Site/Scene.MP4', parse_prefix_mappings('/mnt/X=>/Data'))
-        assert expected == {'/data/site/scene.mp4', '/mnt/x/site/scene.mp4'}
+        assert expected == {'/mnt/x/site/scene.mp4'}
+
+    def test_doubled_slashes_collapse_but_unc_prefix_stays(self):
+        from plex.matcher import _normalize_path, _first_segment
+        assert _normalize_path('/data//site///x.mp4') == '/data/site/x.mp4'
+        assert _normalize_path('\\\\NAS\\share\\x.mp4') == '//nas/share/x.mp4'
+        assert _first_segment('//nas/share/x.mp4') == 'nas'
+        assert _first_segment('c:/media/x.mp4') == 'c:'
+
+    def test_paths_comparable_by_first_segment(self):
+        from plex.matcher import paths_comparable
+        assert paths_comparable(['/data/other/x.mp4'], {'/data/site/x.mp4'})
+        assert not paths_comparable(['/media/site/x.mp4'], {'/data/site/x.mp4'})
+        assert not paths_comparable([], {'/data/site/x.mp4'})
 
     def test_item_matches_any_part(self):
         item = make_item('/mnt/x/site/other.mp4')
@@ -122,8 +148,8 @@ class TestMatcherFullPath:
         assert item is right
         library.all.assert_called_once()
 
-    def test_single_filename_match_without_mapping_is_unchanged(self):
-        """No mapping and one filename match: previous behaviour, no extra scan."""
+    def test_single_filename_match_in_another_tree_is_unchanged(self):
+        """Plex and Stash paths under different roots, no map: filename match, no scan."""
         only = make_item('/plex/side/scene.mp4')
         library = make_library(search_results=[only])
         confidence, item, _ = find_plex_items_with_confidence(library, '/stash/side/scene.mp4')
@@ -131,13 +157,127 @@ class TestMatcherFullPath:
         assert item is only
         library.all.assert_not_called()
 
-    def test_mapping_but_no_exact_match_falls_back_to_filename(self):
+    def test_mapping_to_a_tree_plex_does_not_use_falls_back_without_scanning(self):
         only = make_item('/plex/somewhere/scene.mp4')
         library = make_library(search_results=[only], all_items=[only])
         mappings = parse_prefix_mappings('/mnt/p=>/data')
         confidence, item, _ = find_plex_items_with_confidence(library, '/data/site/scene.mp4', path_mappings=mappings)
         assert confidence == MatchConfidence.HIGH
         assert item is only
+        library.all.assert_not_called()
+
+    def test_same_tree_without_mapping_wrong_folder_hit_finds_exact(self):
+        """The case full-path matching exists for: title search found only the wrong folder."""
+        wrong = make_item('/data/a/scene.mp4')
+        right = make_item('/data/b/scene.mp4')
+        library = make_library(search_results=[wrong], all_items=[wrong, right])
+        confidence, item, candidates = find_plex_items_with_confidence(library, '/data/b/scene.mp4')
+        assert confidence == MatchConfidence.HIGH
+        assert item is right and candidates == [right]
+        library.all.assert_called_once()
+
+    def test_same_tree_no_exact_anywhere_falls_back_to_filename(self):
+        only = make_item('/data/a/scene.mp4')
+        library = make_library(search_results=[only], all_items=[only])
+        confidence, item, _ = find_plex_items_with_confidence(library, '/data/b/scene.mp4')
+        assert confidence == MatchConfidence.HIGH
+        assert item is only
+        library.all.assert_called_once()
+
+    def test_several_exact_among_candidates_narrow_to_them(self):
+        a = make_item('/mnt/d1/site/scene.mp4')
+        b = make_item('/mnt/d2/site/scene.mp4')
+        other = make_item('/mnt/d1/other/scene.mp4')
+        library = make_library(search_results=[a, other, b])
+        mappings = parse_prefix_mappings('/mnt/d1=>/data; /mnt/d2=>/data')
+        confidence, item, candidates = find_plex_items_with_confidence(
+            library, '/data/site/scene.mp4', path_mappings=mappings)
+        assert confidence == MatchConfidence.LOW and item is None
+        assert candidates == [a, b]
+
+    def test_no_second_full_scan_after_fallback_scan(self):
+        a = make_item('/data/a/scene.mp4')
+        b = make_item('/data/b/scene.mp4')
+        library = make_library(search_results=[], all_items=[a, b])
+        confidence, _, _ = find_plex_items_with_confidence(library, '/data/c/scene.mp4')
+        assert confidence == MatchConfidence.LOW
+        library.all.assert_called_once()
+
+    def test_cached_rescan_fetches_only_exact_items(self):
+        wrong = make_item('/data/a/scene.mp4', key='/library/metadata/1')
+        right = make_item('/data/z/scene.mp4', key='/library/metadata/9')
+        library = make_library(search_results=[wrong])
+        library.fetchItem.side_effect = lambda key: {'/library/metadata/9': right}[key]
+        library_cache = MagicMock()
+        library_cache.get_search_results.return_value = None
+        library_cache.get_library_items.return_value = [
+            {'key': f'/library/metadata/{n}', 'title': 's', 'file_paths': [f'/data/{d}/scene.mp4']}
+            for n, d in [(1, 'a'), (2, 'b'), (3, 'c'), (9, 'z')]
+        ]
+        confidence, item, _ = find_plex_items_with_confidence(
+            library, '/data/z/scene.mp4', library_cache=library_cache)
+        assert item is right
+        library.fetchItem.assert_called_once_with('/library/metadata/9')
+
+    def test_exact_scan_failure_falls_back_to_filename(self):
+        wrong = make_item('/data/a/scene.mp4')
+        library = make_library(search_results=[wrong])
+        library.all.side_effect = RuntimeError('plex down')
+        confidence, item, _ = find_plex_items_with_confidence(library, '/data/b/scene.mp4', debug_logging=True)
+        assert item is wrong
+
+    def test_cached_rescan_skips_items_that_fail_to_fetch(self):
+        wrong = make_item('/data/a/scene.mp4')
+        library = make_library(search_results=[wrong])
+        library.fetchItem.side_effect = RuntimeError('gone')
+        library_cache = MagicMock()
+        library_cache.get_search_results.return_value = None
+        library_cache.get_library_items.return_value = [
+            {'key': '/library/metadata/9', 'title': 's', 'file_paths': ['/data/b/scene.mp4']}]
+        _, item, _ = find_plex_items_with_confidence(library, '/data/b/scene.mp4', library_cache=library_cache)
+        assert item is wrong
+
+
+class TestMatchCacheHitPathCheck:
+
+    def _match_cache(self, key='/library/metadata/1'):
+        cache = MagicMock()
+        cache.get_match.return_value = key
+        return cache
+
+    def test_cached_same_named_file_in_another_folder_is_rematched(self):
+        wrong = make_item('/data/a/scene.mp4')
+        right = make_item('/data/b/scene.mp4')
+        library = make_library(search_results=[right])
+        library.fetchItem.return_value = wrong
+        cache = self._match_cache()
+        confidence, item, _ = find_plex_items_with_confidence(library, '/data/b/scene.mp4', match_cache=cache)
+        assert item is right
+        cache.invalidate.assert_called_once_with('Movies', '/data/b/scene.mp4')
+
+    def test_cached_item_in_another_tree_is_trusted(self):
+        cached = make_item('/media/a/scene.mp4')
+        library = make_library()
+        library.fetchItem.return_value = cached
+        cache = self._match_cache()
+        _, item, _ = find_plex_items_with_confidence(library, '/data/b/scene.mp4', match_cache=cache)
+        assert item is cached
+        cache.invalidate.assert_not_called()
+
+    def test_cached_exact_item_and_disabled_flag_are_trusted(self):
+        exact = make_item('/data/b/scene.mp4')
+        library = make_library()
+        library.fetchItem.return_value = exact
+        _, item, _ = find_plex_items_with_confidence(library, '/data/b/scene.mp4', match_cache=self._match_cache())
+        assert item is exact
+
+        wrong = make_item('/data/a/scene.mp4')
+        library.fetchItem.return_value = wrong
+        cache = self._match_cache()
+        _, item, _ = find_plex_items_with_confidence(
+            library, '/data/b/scene.mp4', match_cache=cache, full_path_matching=False)
+        assert item is wrong
+        cache.invalidate.assert_not_called()
 
     def test_ambiguous_without_exact_stays_low(self):
         a = make_item('/x/one/scene.mp4')
@@ -338,3 +478,71 @@ class TestFullPathMatchingSetting:
             with pytest.raises(PermanentError):
                 worker._process_job(job)
         update.assert_not_called()
+
+
+# =============================================================================
+# Reconciliation engine: same rules as the worker
+# =============================================================================
+
+class TestReconciliationEngine:
+
+    def _engine(self, mock_config, tmp_path, **settings):
+        from reconciliation.engine import GapDetectionEngine
+        mock_config.debug_logging = False
+        mock_config.plex_unmatched_path_map = settings.get('path_map')
+        mock_config.full_path_matching = settings.get('full_path_matching', True)
+        return GapDetectionEngine(MagicMock(), mock_config, str(tmp_path), queue_manager=None)
+
+    def _run(self, engine, sections, path='/data/b/scene.mp4'):
+        metadata, matched = {}, set()
+        with patch.object(engine, '_extract_plex_metadata', side_effect=lambda item: {'item': item}):
+            engine._process_scene_batch(
+                [{'id': '7', 'files': [{'path': path}]}], {}, sections, None, None, metadata, matched)
+        return metadata, matched
+
+    def test_exact_copy_in_a_later_library_wins(self, mock_config, tmp_path):
+        wrong = make_item('/data/a/scene.mp4')
+        right = make_item('/data/b/scene.mp4')
+        lib_a = make_library(search_results=[wrong], all_items=[wrong], title='A')
+        lib_b = make_library(search_results=[right], title='B')
+        metadata, matched = self._run(self._engine(mock_config, tmp_path), {'A': lib_a, 'B': lib_b})
+        assert metadata['/data/b/scene.mp4']['item'] is right
+        assert matched == {'/data/b/scene.mp4'}
+
+    def test_several_exact_copies_in_one_library_count_as_matched(self, mock_config, tmp_path):
+        a = make_item('/mnt/d1/b/scene.mp4')
+        b = make_item('/mnt/d2/b/scene.mp4')
+        lib = make_library(search_results=[a, b], title='A')
+        engine = self._engine(mock_config, tmp_path, path_map='/mnt/d1=>/data; /mnt/d2=>/data')
+        metadata, matched = self._run(engine, {'A': lib})
+        assert metadata['/data/b/scene.mp4']['item'] is a
+
+    def test_filename_match_used_when_no_exact_copy(self, mock_config, tmp_path):
+        only = make_item('/media/a/scene.mp4')
+        lib = make_library(search_results=[only], title='A')
+        metadata, _ = self._run(self._engine(mock_config, tmp_path), {'A': lib})
+        assert metadata['/data/b/scene.mp4']['item'] is only
+
+    def test_settings_reach_the_matcher(self, mock_config, tmp_path):
+        engine = self._engine(mock_config, tmp_path, path_map='/mnt/p=>/data', full_path_matching=False)
+        with patch('plex.matcher.find_plex_items_with_confidence',
+                   side_effect=PlexNotFound('none')) as finder:
+            metadata, matched = self._run(engine, {'A': make_library(title='A')})
+        assert finder.call_args.kwargs['path_mappings'] == [('/mnt/p', '/data')]
+        assert finder.call_args.kwargs['full_path_matching'] is False
+        assert metadata == {} and matched == set()
+
+    def test_disabled_flag_takes_first_high_match(self, mock_config, tmp_path):
+        wrong = make_item('/data/a/scene.mp4')
+        right = make_item('/data/b/scene.mp4')
+        lib_a = make_library(search_results=[wrong], title='A')
+        lib_b = make_library(search_results=[right], title='B')
+        engine = self._engine(mock_config, tmp_path, full_path_matching=False)
+        metadata, _ = self._run(engine, {'A': lib_a, 'B': lib_b})
+        assert metadata['/data/b/scene.mp4']['item'] is wrong
+
+    def test_matcher_errors_are_skipped(self, mock_config, tmp_path):
+        engine = self._engine(mock_config, tmp_path)
+        with patch('plex.matcher.find_plex_items_with_confidence', side_effect=RuntimeError('boom')):
+            metadata, matched = self._run(engine, {'A': make_library(title='A')})
+        assert metadata == {} and matched == set()

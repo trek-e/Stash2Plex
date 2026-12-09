@@ -485,7 +485,9 @@ class GapDetectionEngine:
             plex_items_metadata: Output dict to populate with Plex metadata
             matched_paths: Output set to populate with matched file paths
         """
-        from plex.matcher import find_plex_items_with_confidence, MatchConfidence
+        from plex.matcher import (
+            find_plex_items_with_confidence, MatchConfidence, expected_plex_paths, item_matches_path,
+        )
         from plex.exceptions import PlexNotFound
         from shared_lib.prefix_path_map import parse_prefix_mappings
 
@@ -525,8 +527,12 @@ class GapDetectionEngine:
                     except (ValueError, AttributeError):
                         pass
 
-            # Scene not in sync_timestamps - try matcher
+            # Scene not in sync_timestamps - try matcher. Like the sync worker,
+            # look in every library and prefer the file at the exact path: one
+            # library may hold only a same-named file from another folder.
             plex_item = None
+            exact_item = None
+            expected = expected_plex_paths(file_path, path_mappings) if full_path_matching else None
             for lib_name, library in library_sections.items():
                 try:
                     confidence, item, candidates = find_plex_items_with_confidence(
@@ -538,10 +544,6 @@ class GapDetectionEngine:
                         path_mappings=path_mappings,
                         full_path_matching=full_path_matching,
                     )
-                    if confidence == MatchConfidence.HIGH and item is not None:
-                        plex_item = item
-                        matched_paths.add(file_path)
-                        break
                 except PlexNotFound:
                     # Expected for missing items - not an error
                     continue
@@ -549,6 +551,18 @@ class GapDetectionEngine:
                     # Non-fatal matcher errors - log and continue
                     log_debug(f"Matcher error for scene {scene_id}: {e}")
                     continue
+                if expected is not None:
+                    exact_item = next((c for c in candidates if item_matches_path(c, expected)), None)
+                    if exact_item is not None:
+                        break
+                if plex_item is None and confidence == MatchConfidence.HIGH and item is not None:
+                    plex_item = item
+                    if expected is None:
+                        break
+            if exact_item is not None:
+                plex_item = exact_item
+            if plex_item is not None:
+                matched_paths.add(file_path)
 
             # Extract metadata if we found a match
             if plex_item is not None:

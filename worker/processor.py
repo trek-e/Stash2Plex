@@ -1422,7 +1422,7 @@ class SyncWorker:
             elif exact_targets:
                 confidence = 'high'
                 if len(exact_targets) > 1:
-                    log_info(f"Scene {scene_id} is in {len(exact_targets)} libraries, updating each")
+                    log_info(f"Scene {scene_id} file is in {len(exact_targets)} Plex items, updating each")
                 for plex_item in exact_targets:
                     if _dbg:
                         log_info(f"[DEBUG] HIGH confidence exact-path match: {plex_item.title}")

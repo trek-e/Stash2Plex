@@ -99,16 +99,28 @@ def stash_to_plex_candidates(stash_path: str, mappings: List[Tuple[str, str]]) -
     mapping whose Stash prefix matches. One Stash prefix can sit on several Plex
     prefixes - for example a pooled ``/data`` mount in Stash whose files Plex
     sees under ``/mnt/disk1`` and ``/mnt/disk2`` - so the caller can check each
-    one. The untranslated path is always included, for deployments where Plex
-    and Stash see the same paths.
+    one. Prefixes compare case-insensitively, as the paths themselves are
+    compared by the matcher.
+
+    When no mapping applies, the untranslated path is returned, for deployments
+    where Plex and Stash see the same paths. When a mapping does apply, only the
+    translated paths are returned: the Stash-side path then names a different
+    place in Plex's view, and a file Plex has there is not this one.
 
     Returns:
-        Normalized (forward-slash) paths, original path first, no duplicates.
+        Normalized (forward-slash) paths, no duplicates.
     """
     normalized = stash_path.replace('\\', '/')
-    results = [normalized]
+    folded = normalized.casefold()
+    results: List[str] = []
     for plex_prefix, stash_prefix in mappings:
-        mapped = _apply_prefix(normalized, [(stash_prefix, plex_prefix)])
-        if mapped not in results:
-            results.append(mapped)
-    return results
+        src = stash_prefix.replace('\\', '/').rstrip('/')
+        dst = plex_prefix.replace('\\', '/').rstrip('/')
+        if not src:
+            continue
+        src_folded = src.casefold()
+        if folded == src_folded or folded.startswith(src_folded + '/'):
+            mapped = dst + normalized[len(src):]
+            if mapped not in results:
+                results.append(mapped)
+    return results or [normalized]
