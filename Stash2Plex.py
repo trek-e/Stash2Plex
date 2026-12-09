@@ -1663,13 +1663,14 @@ def handle_library_sync(raw_names, stash):
         return
     configured = list(getattr(config, 'plex_libraries', None) or []) if config else []
     if configured:
-        outside = [n for n in names if n not in configured]
+        known = {c.strip().lower() for c in configured}
+        outside = [n for n in names if n.strip().lower() not in known]
         if outside:
             log_error(
                 f"Sync library: {', '.join(outside)} not in the plex_library setting, so "
                 f"the plugin doesn't update it; add it there first"
             )
-            names = [n for n in names if n in configured]
+            names = [n for n in names if n.strip().lower() in known]
             if not names:
                 return
     log_info(f"Syncing Plex library: {', '.join(names)}")
@@ -1800,7 +1801,6 @@ def _prime_match_cache(result) -> None:
     """Record which Plex item holds each scene's file, as found in the listing,
     so the worker fetches that item directly instead of searching for it.
     A wrong entry is dropped by the matcher the first time it fails."""
-    from reconciliation.plex_first import normalize_path
     try:
         from plex.cache import MatchCache
         cache = MatchCache(get_plugin_data_dir())
@@ -1814,7 +1814,7 @@ def _prime_match_cache(result) -> None:
             path = files[0].get('path') if files else None
             if not path:
                 continue
-            for entry in result.plex_files.get(normalize_path(path)) or []:
+            for entry in result.plex_files.get(path) or []:
                 cache.set_match(entry.library, path, entry.key)
                 primed += 1
     except Exception as e:

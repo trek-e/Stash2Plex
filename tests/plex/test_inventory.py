@@ -149,3 +149,18 @@ class TestIterFiles:
         session.get.return_value.raise_for_status.side_effect = RuntimeError('401')
         with pytest.raises(RuntimeError):
             list(iter_files(BASE, 'tok', [PlexSection('1', 'S', 'movie', [])], session=session))
+
+
+class TestListSectionsIgnoresCase:
+    """plex_library names match Plex's titles the way plexapi's
+    library.section() (the worker) does: ignoring case and spaces."""
+
+    def test_case_and_spaces(self):
+        session = _session({'/library/sections': [SECTIONS_XML]})
+        sections = list_sections(BASE, 'tok', names=[' scenes', 'SERIES '], session=session)
+        assert [s.title for s in sections] == ['Scenes', 'Series']
+
+    def test_same_library_named_twice(self):
+        session = _session({'/library/sections': [SECTIONS_XML]})
+        sections = list_sections(BASE, 'tok', names=['Scenes', 'scenes'], session=session)
+        assert [s.title for s in sections] == ['Scenes']

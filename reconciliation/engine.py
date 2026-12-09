@@ -62,8 +62,6 @@ def _plex_data_from_listing(scenes: list[dict[str, Any]], plex_first) -> tuple[d
     When a file is in more than one library, an item with metadata wins,
     so a scene only counts as empty when every copy in Plex is.
     """
-    from reconciliation.plex_first import normalize_path
-
     metadata: dict[str, dict[str, Any]] = {}
     matched: set[str] = set()
     for scene in scenes:
@@ -71,7 +69,7 @@ def _plex_data_from_listing(scenes: list[dict[str, Any]], plex_first) -> tuple[d
         path = files[0].get('path') if files else None
         if not path:
             continue
-        entries = plex_first.plex_files.get(normalize_path(path)) or []
+        entries = plex_first.plex_files.get(path) or []
         if not entries:
             continue
         matched.add(path)
@@ -161,6 +159,7 @@ class GapDetectionEngine:
         # Step 1: Fetch the scenes to check. Whole-library scopes start from
         # the files in Plex; the date-limited scopes from Stash's recent scenes.
         plex_first = None
+        unmatched_only = False
         try:
             if scope in PLEX_FIRST_SCOPES:
                 unmatched_only = scope == "missing_metadata" and os.getenv(
@@ -196,7 +195,7 @@ class GapDetectionEngine:
 
         # Special path: missing_metadata mode is driven directly by Plex's
         # unmatched list (source of truth), not matcher/cache confidence.
-        if scope == "missing_metadata":
+        if scope == "missing_metadata" and unmatched_only:
             # Build gap list directly from the unmatched candidate set
             # that have meaningful Stash metadata to push.
             empty_gaps = []
@@ -214,6 +213,13 @@ class GapDetectionEngine:
                     reason='Plex reports item as unmatched; Stash has meaningful metadata',
                 ))
 
+            stale_gaps = []
+            missing_gaps = []
+        elif scope == "missing_metadata":
+            # Plex's unmatched filter turned off: judge emptiness from the
+            # metadata in the listing instead.
+            plex_items_metadata, _ = _plex_data_from_listing(scenes, plex_first)
+            empty_gaps = self.detector.detect_empty_metadata(scenes, plex_items_metadata)
             stale_gaps = []
             missing_gaps = []
         elif plex_first is not None:
