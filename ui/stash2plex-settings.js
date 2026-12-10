@@ -497,8 +497,9 @@
   // Libraries
   // ---------------------------------------------------------------------------
 
-  // Library types the plugin syncs (movies, and a show library's episodes).
-  var SYNCABLE = { movie: true, show: true };
+  // Library types the plugin syncs: movie libraries, which include Plex's
+  // "Other Videos" libraries. TV libraries are skipped by sync_library.
+  var SYNCABLE = { movie: true };
 
   // "Sync now" beside a library: Sync All for that library alone. The job
   // runs with the saved settings, so it waits until changes are saved, and

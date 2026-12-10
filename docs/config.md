@@ -23,7 +23,7 @@ beside Stash2Plex in **Settings > Plugins** opens a window instead:
 - **Check connection:** tests the address and token in the window from Stash.
 - **Libraries to sync to:** the server's libraries with their folders, as
   check boxes. Ticking none searches every library.
-- **Sync now:** beside each movie or show library the plugin searches, runs
+- **Sync now:** beside each movie library the plugin searches, runs
   Sync All Scenes for that library alone, as a background job in Stash's job
   list. Save your changes first: the job uses the saved settings.
 - **Detect from Plex and Stash:** reads a few files from each chosen library,
