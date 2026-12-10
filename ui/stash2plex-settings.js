@@ -43,7 +43,7 @@
       key: 'sync', title: 'What to sync', fields: [
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline', 'sync_date',
         'sync_performers', 'sync_tags', 'max_tags', 'sync_poster', 'poster_style',
-        'sync_background', 'preserve_plex_edits']
+        'poster_backdrop_visibility', 'sync_background', 'preserve_plex_edits']
     },
     {
       key: 'collections', title: 'Collections', fields: [
@@ -63,8 +63,11 @@
     },
   ];
 
-  // A setting greyed out while the one it depends on is off.
+  // A setting greyed out while the one it depends on is off, or (given as
+  // { name, value }) while that one isn't set to value. unset is what an
+  // empty setting means.
   var DEPENDS_ON = {
+    poster_backdrop_visibility: { name: 'poster_style', value: 'fit', unset: 'fit' },
     sync_studio: 'sync_master', sync_summary: 'sync_master', sync_tagline: 'sync_master',
     sync_date: 'sync_master', sync_performers: 'sync_master', sync_tags: 'sync_master',
     sync_poster: 'sync_master', sync_background: 'sync_master', sync_collection: 'sync_master',
@@ -75,6 +78,12 @@
   };
 
   var SECRET = { plex_token: true, stash_api_key: true };
+
+  // Number settings shown as a slider. fallback is shown while the setting is
+  // empty and the plugin hasn't said its default.
+  var SLIDERS = {
+    poster_backdrop_visibility: { min: 0, max: 100, step: 1, unit: '%', fallback: 25 },
+  };
 
   // Used until the plugin answers with its own (for example while its Python
   // packages are still being installed).
@@ -264,6 +273,8 @@
         as: 'select', id: id, value: value == null ? '' : String(value), disabled: props.disabled,
         onChange: function (e) { props.onChange(e.target.value); },
       }, options.map(function (c) { return h('option', { key: c, value: c }, c); }));
+    } else if (SLIDERS[def.name]) {
+      control = h(Slider, { id: id, spec: SLIDERS[def.name], value: value, disabled: props.disabled, onChange: props.onChange });
     } else if (def.type === 'NUMBER') {
       control = h(NumberInput, { id: id, value: value, disabled: props.disabled, onChange: props.onChange });
     } else {
@@ -298,6 +309,20 @@
       },
       onBlur: function () { editing.current = false; text[1](shown); },
     });
+  }
+
+  function Slider(props) {
+    var spec = props.spec;
+    var n = Number(props.value);
+    if (props.value == null || props.value === '' || isNaN(n)) n = spec.fallback;
+    n = Math.min(spec.max, Math.max(spec.min, n));
+    return h('div', { className: 's2p-slider' },
+      h('input', {
+        type: 'range', className: 'custom-range', id: props.id, min: spec.min, max: spec.max,
+        step: spec.step, value: n, disabled: props.disabled,
+        onChange: function (e) { props.onChange(Number(e.target.value)); },
+      }),
+      h('span', { className: 's2p-slider-value' }, n + (spec.unit || '')));
   }
 
   function SecretAwareInput(props) {
@@ -573,9 +598,18 @@
       draftState[1](function (d) { var n = Object.assign({}, d); n[name] = v; return n; });
     }
     function disabled(name) {
-      var parent = DEPENDS_ON[name];
+      var dep = DEPENDS_ON[name];
+      var parent = dep && typeof dep === 'object' ? dep.name : dep;
       if (!parent || !props.defs.some(function (d) { return d.name === parent; })) return false;
-      return !value(parent) || disabled(parent);
+      var v = value(parent);
+      var off;
+      if (typeof dep === 'object') {
+        if (v == null || String(v).trim() === '') v = dep.unset;
+        off = String(v).trim().toLowerCase() !== dep.value;
+      } else {
+        off = !v;
+      }
+      return off || disabled(parent);
     }
 
     var changed = Object.keys(draft).filter(function (k) { return draft[k] !== saved[k]; });

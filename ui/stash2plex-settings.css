@@ -13,3 +13,6 @@
 .s2p-modal .s2p-table td.s2p-nowrap { white-space: nowrap; word-break: normal; width: 1%; }
 .s2p-modal .s2p-pathmap { margin-top: 0.5rem; }
 .s2p-plain > .setting { border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+.s2p-modal .s2p-slider { display: flex; align-items: center; gap: 0.75rem; }
+.s2p-modal .s2p-slider .custom-range { flex: 1; }
+.s2p-modal .s2p-slider-value { min-width: 3.5em; text-align: right; font-variant-numeric: tabular-nums; }
