@@ -59,7 +59,8 @@
     {
       key: 'advanced', title: 'Advanced', fields: [
         'enabled', 'stash_url', 'stash_api_key', 'max_retries', 'poll_interval',
-        'connect_timeout', 'read_timeout', 'job_delay_ms', 'debug_logging', 'obfuscate_paths']
+        'connect_timeout', 'read_timeout', 'job_delay_ms', 'show_sync_buttons', 'debug_logging',
+        'obfuscate_paths']
     },
   ];
 
@@ -103,6 +104,7 @@
     sync_background: true, sync_collection: true, collection_details: true,
     collection_network: false, preserve_plex_edits: false, strict_matching: true,
     poster_style: 'fit', poster_backdrop_visibility: 25, performer_photos: 'auto',
+    show_sync_buttons: true,
   };
 
   // ---------------------------------------------------------------------------
