@@ -106,20 +106,26 @@ def _scaled(img, box, max_scale: Optional[float] = None):
     return img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
 
 
-# How far fit_poster's blurred backdrop is blended toward black (0 leaves it
-# as is, 1 makes it black).
-FIT_BACKDROP_DARKEN = 0.51
+# How much of fit_poster's blurred backdrop shows, in percent: 0 is black, 100
+# is the blurred screenshot at full brightness.
+DEFAULT_BACKDROP_VISIBILITY = 25
 
 
-def fit_poster(data: bytes, size=POSTER_SIZE) -> Optional[bytes]:
-    """The whole image centred on a blurred, darkened copy of itself."""
+def fit_poster(data: bytes, size=POSTER_SIZE,
+               visibility: float = DEFAULT_BACKDROP_VISIBILITY) -> Optional[bytes]:
+    """The whole image centred on a blurred, darkened copy of itself.
+
+    visibility is the backdrop's brightness in percent (0 black, 100 as bright
+    as the screenshot).
+    """
     shot = _open(data, size)
     if shot is None:
         return None
     try:
         shot = shot.convert('RGB')
         bg = ImageOps.fit(shot, size).filter(ImageFilter.GaussianBlur(40))
-        bg = Image.blend(bg, Image.new('RGB', size, 'black'), FIT_BACKDROP_DARKEN)
+        visibility = min(100.0, max(0.0, float(visibility)))
+        bg = Image.blend(Image.new('RGB', size, 'black'), bg, visibility / 100)
         # Scale the screenshot to the poster's width (or height, if it's
         # tall), enlarging small screenshots too, so it never sits as a
         # postage stamp.

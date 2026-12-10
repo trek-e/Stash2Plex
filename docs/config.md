@@ -461,6 +461,22 @@ later.
 
 A value other than `fit` or `crop` is logged as a warning and treated as `fit`.
 
+### poster_backdrop_visibility
+
+| Property | Value |
+|----------|-------|
+| Type | number (percent) |
+| Default | `25` |
+| Range | `0` to `100` |
+
+With `poster_style` set to `fit`, how much of the blurred backdrop shows
+around the screenshot: `0` makes it black, `100` shows the blurred screenshot
+at full brightness. It does nothing with `crop`.
+
+A value outside 0 to 100 is logged as a warning and moved to the nearest end;
+one that isn't a number is logged and treated as `25`. Posters already in Plex
+change only when their scenes are synced again.
+
 ---
 
 ## Collection Settings

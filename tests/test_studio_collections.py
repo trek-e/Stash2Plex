@@ -154,9 +154,17 @@ class TestCollectionArt:
         assert r > 200 and g < 40
         assert poster.getpixel((500, 5))[0] < r
 
-    def test_fit_poster_backdrop_is_about_half_brightness(self):
+    @pytest.mark.parametrize('visibility, low, high', [
+        (0, 0, 8), (25, 55, 75), (50, 115, 140), (100, 245, 255), (-10, 0, 8), (150, 245, 255),
+    ])
+    def test_fit_poster_backdrop_visibility(self, visibility, low, high):
+        poster = Image.open(io.BytesIO(collection_art.fit_poster(
+            png(1920, 1080, (255, 255, 255, 255)), visibility=visibility)))
+        assert low <= poster.getpixel((500, 5))[0] <= high
+
+    def test_fit_poster_backdrop_defaults_to_25_percent(self):
         poster = Image.open(io.BytesIO(collection_art.fit_poster(png(1920, 1080, (255, 255, 255, 255)))))
-        assert 110 <= poster.getpixel((500, 5))[0] <= 140
+        assert 55 <= poster.getpixel((500, 5))[0] <= 75
 
     def test_fit_poster_enlarges_small_screenshots_to_full_width(self):
         poster = Image.open(io.BytesIO(collection_art.fit_poster(png(320, 180, (255, 0, 0, 255)))))
@@ -1137,9 +1145,10 @@ class TestWorkerCollections:
 
 class TestPosterStyle:
 
-    def _upload(self, worker, style, image):
+    def _upload(self, worker, style, image, visibility=25):
         from validation.errors import PartialSyncResult
         worker.config.poster_style = style
+        worker.config.poster_backdrop_visibility = visibility
         seen = {}
         upload = MagicMock(side_effect=lambda filepath: seen.update(data=open(filepath, 'rb').read()))
         with patch.object(worker, '_fetch_stash_image', return_value=image):
@@ -1149,6 +1158,11 @@ class TestPosterStyle:
 
     def test_fit_makes_a_portrait_poster(self, worker):
         assert jpeg_size(self._upload(worker, 'fit', png(1920, 1080))) == ('JPEG', (1000, 1500))
+
+    @pytest.mark.parametrize('visibility, low, high', [(0, 0, 8), (100, 245, 255)])
+    def test_fit_uses_the_backdrop_visibility_setting(self, worker, visibility, low, high):
+        poster = self._upload(worker, 'fit', png(1920, 1080, (255, 255, 255, 255)), visibility)
+        assert low <= Image.open(io.BytesIO(poster)).getpixel((500, 5))[0] <= high
 
     def test_crop_uploads_the_screenshot_unchanged(self, worker):
         shot = png(1920, 1080)
@@ -1170,12 +1184,14 @@ class TestPosterStyle:
         worker.config.sync_poster = True
         worker.config.sync_background = False
         worker.config.poster_style = 'fit'
+        worker.config.poster_backdrop_visibility = 25
         item = _item()
         item.thumb = None
         with patch.object(worker, '_build_core_edits', return_value={}), \
                 patch.object(worker, '_upload_image') as upload:
             worker._update_metadata(item, {'poster_url': 'http://stash/shot.jpg'})
-        assert upload.call_args.kwargs['transform'] is collection_art.fit_poster
+        transform = upload.call_args.kwargs['transform']
+        assert jpeg_size(transform(png(1920, 1080))) == ('JPEG', (1000, 1500))
 
 
 # =============================================================================
@@ -1192,7 +1208,7 @@ class TestSettings:
         c = self._config()
         assert (c.collection_site_prefix, c.collection_network, c.collection_network_prefix,
                 c.collection_details, c.collection_text_posters, c.collection_sort_ignore_prefix,
-                c.poster_style) == ('', False, '', True, False, False, 'fit')
+                c.poster_style, c.poster_backdrop_visibility) == ('', False, '', True, False, False, 'fit', 25)
 
     @pytest.mark.parametrize('raw, expected', [
         ('Site:', 'Site: '), ('Site: ', 'Site: '), ('  Site:   ', 'Site: '), ('', ''), ('   ', ''), (None, ''),
@@ -1212,6 +1228,18 @@ class TestSettings:
         with patch('validation.config.log_warn') as warn:
             assert self._config(poster_style='stretch').poster_style == 'fit'
         assert "'stretch'" in warn.call_args.args[0]
+
+    @pytest.mark.parametrize('raw, expected', [
+        (25, 25), (0, 0), (100, 100), ('40', 40), (' 60% ', 60), (33.6, 34), ('', 25), (None, 25),
+    ])
+    def test_poster_backdrop_visibility(self, raw, expected):
+        assert self._config(poster_backdrop_visibility=raw).poster_backdrop_visibility == expected
+
+    @pytest.mark.parametrize('raw, expected', [(-5, 0), (250, 100), ('lots', 25), (True, 25)])
+    def test_bad_poster_backdrop_visibility_is_warned_and_fixed(self, raw, expected):
+        with patch('validation.config.log_warn') as warn:
+            assert self._config(poster_backdrop_visibility=raw).poster_backdrop_visibility == expected
+        assert warn.called
 
     @pytest.mark.parametrize('field', ['collection_network', 'collection_details',
                                        'collection_text_posters', 'collection_sort_ignore_prefix'])

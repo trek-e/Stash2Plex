@@ -205,6 +205,10 @@ settings:
     displayName: "Scene Poster Style"
     description: "fit: show the whole screenshot on a blurred backdrop (default). crop: upload the screenshot as is and let Plex crop it to a portrait poster."
     type: STRING
+  poster_backdrop_visibility:
+    displayName: "Fit Poster Backdrop Visibility (%)"
+    description: "With Scene Poster Style 'fit', how much of the blurred backdrop shows: 0 is black, 100 is full brightness. Default: 25"
+    type: NUMBER
   trigger_plex_scan:
     displayName: "Trigger Plex Scan"
     description: "Trigger Plex library scan when Stash identifies a new scene (default: false)"

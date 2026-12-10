@@ -175,6 +175,11 @@ class Stash2PlexConfig(BaseModel):
                     "the whole screenshot on a blurred backdrop, 'crop' leaves the "
                     "cropping to Plex"
     )
+    poster_backdrop_visibility: int = Field(
+        default=25,
+        description="With poster_style 'fit', how much of the blurred backdrop shows, "
+                    "in percent: 0 is black, 100 is full brightness"
+    )
 
     # Plex library scan trigger
     trigger_plex_scan: bool = Field(
@@ -348,6 +353,27 @@ class Stash2PlexConfig(BaseModel):
         log_warn(f"poster_style must be 'fit' or 'crop', got {v!r}; using 'fit'")
         return 'fit'
 
+    @field_validator('poster_backdrop_visibility', mode='before')
+    @classmethod
+    def validate_poster_backdrop_visibility(cls, v):
+        """A whole percentage from 0 to 100; out of range is clamped, junk means 25.
+
+        Like poster_style, a bad value shouldn't stop the whole plugin.
+        """
+        if v is None or (isinstance(v, str) and v.strip() == ''):
+            return 25
+        try:
+            n = float(str(v).strip().rstrip('%')) if not isinstance(v, bool) else None
+        except ValueError:
+            n = None
+        if n is None or n != n:
+            log_warn(f"poster_backdrop_visibility must be a number from 0 to 100, got {v!r}; using 25")
+            return 25
+        clamped = min(100, max(0, round(n)))
+        if clamped != n:
+            log_warn(f"poster_backdrop_visibility must be from 0 to 100, got {v!r}; using {clamped}")
+        return clamped
+
     @field_validator(
         'strict_matching', 'preserve_plex_edits',
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline',
@@ -423,7 +449,10 @@ class Stash2PlexConfig(BaseModel):
                 f"text_posters={self.collection_text_posters}, "
                 f"sort_ignore_prefix={self.collection_sort_ignore_prefix}"
             )
-        log_info(f"Scene poster style: {self.poster_style}")
+        if self.poster_style == 'fit':
+            log_info(f"Scene poster style: fit, backdrop visibility {self.poster_backdrop_visibility}%")
+        else:
+            log_info(f"Scene poster style: {self.poster_style}")
 
 
 def accepted_setting_names() -> set[str]:

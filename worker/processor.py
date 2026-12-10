@@ -1870,7 +1870,9 @@ class SyncWorker:
                          "uploading screenshots as they are (Plex will crop them)")
                 self._warned_no_pillow = True
             return None
-        return collection_art.fit_poster
+        visibility = getattr(self.config, 'poster_backdrop_visibility',
+                             collection_art.DEFAULT_BACKDROP_VISIBILITY)
+        return lambda data: collection_art.fit_poster(data, visibility=visibility)
 
     def _upload_image(self, plex_item, url: str, upload_fn, field_name: str, result, _dbg: bool,
                       transform=None):

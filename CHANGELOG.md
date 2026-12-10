@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Collection Prefixes**: `collection_site_prefix` and `collection_network_prefix` name collections like `Site: Brazzers Exxtra` and `Network: Brazzers`. Both default to empty, so existing studio collections keep their names.
 - **Collection Summary and Poster**: `collection_details` fills in studio and network collections' summary from the studio's description and poster from its logo, padded to 2:3, in every library that has the collection. It never replaces a summary, poster or sort title set in Plex. `collection_text_posters` gives studios without a usable logo a poster with their name on it.
 - **Collection Sort Titles**: `collection_sort_ignore_prefix` sorts prefixed collections by the studio name alone.
-- **Scene Poster Style**: `poster_style` sets how screenshots become portrait posters. `fit` (default) shows the whole screenshot on a blurred backdrop; `crop` uploads it as is, as before.
+- **Scene Poster Style**: `poster_style` sets how screenshots become portrait posters. `fit` (default) shows the whole screenshot on a blurred backdrop; `crop` uploads it as is, as before. `poster_backdrop_visibility` sets how bright the blurred backdrop is, from 0% (black) to 100% (full brightness); the default is 25%.
 - **Optional Pillow Dependency**: Task runs install Pillow when a setting needs it (hooks never do). A failed install is retried once a day. Without Pillow, screenshots are uploaded unchanged and collections keep Plex's poster.
 
 ### Changed
