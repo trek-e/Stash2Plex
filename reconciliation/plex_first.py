@@ -253,7 +253,7 @@ def collect(config, stash, fragment: str, unmatched_only: bool = False,
                              session=session, timeout=timeout)
     libraries = [s.title for s in sections]
     if not sections:
-        log_warn("No Plex movie or show libraries to work on")
+        log_warn("No Plex movie libraries to work on")
         return PlexFirstResult([], PathIndex(), 0, 0, libraries)
 
     plex_files = PathIndex()

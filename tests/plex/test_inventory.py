@@ -40,22 +40,32 @@ BASE = 'http://plex:32400'
 
 
 class TestListSections:
-    def test_all_movie_and_show_libraries_without_names(self):
+    def test_all_movie_libraries_without_names(self):
         session = _session({'/library/sections': [SECTIONS_XML]})
         sections = list_sections(BASE, 'tok', session=session)
-        assert [(s.key, s.title, s.type) for s in sections] == [
-            ('1', 'Scenes', 'movie'), ('2', 'Series', 'show')]
+        assert [(s.key, s.title, s.type) for s in sections] == [('1', 'Scenes', 'movie')]
         assert sections[0].locations == ['/media/scenes', '/media/more']
 
     def test_named_libraries_in_given_order(self):
         session = _session({'/library/sections': [SECTIONS_XML]})
-        sections = list_sections(BASE, 'tok', names=['Series', 'Scenes'], session=session)
-        assert [s.title for s in sections] == ['Series', 'Scenes']
+        xml = SECTIONS_XML.replace(b'</MediaContainer>',
+                                   b'<Directory key="5" title="Clips" type="movie"/></MediaContainer>')
+        session = _session({'/library/sections': [xml]})
+        sections = list_sections(BASE, 'tok', names=['Clips', 'Scenes'], session=session)
+        assert [s.title for s in sections] == ['Clips', 'Scenes']
 
     def test_unknown_and_unsupported_names_are_skipped(self):
         session = _session({'/library/sections': [SECTIONS_XML]})
-        sections = list_sections(BASE, 'tok', names=['Nope', 'Music', 'Scenes'], session=session)
+        sections = list_sections(BASE, 'tok', names=['Nope', 'Music', 'Series', 'Scenes'], session=session)
         assert [s.title for s in sections] == ['Scenes']
+
+    def test_tv_library_is_skipped_with_a_warning(self, monkeypatch):
+        import plex.inventory as inventory
+        warnings = []
+        monkeypatch.setattr(inventory, 'log_warn', warnings.append)
+        session = _session({'/library/sections': [SECTIONS_XML]})
+        assert list_sections(BASE, 'tok', names=['Series'], session=session) == []
+        assert any("'Series' is a TV library" in w for w in warnings)
 
     def test_token_goes_in_a_header(self):
         session = _session({'/library/sections': [SECTIONS_XML]})
@@ -116,12 +126,11 @@ class TestIterFiles:
         assert starts == [0, 2]
         assert all(c[1]['type'] == 1 and 'unmatched' not in c[1] for c in session.calls)
 
-    def test_show_library_lists_episodes(self):
-        session = _session({'/library/sections/2/all': [_page([_video(9, '/s/e1.mp4')], 1)]})
+    def test_show_library_is_not_listed(self):
+        session = _session({})
         section = PlexSection('2', 'Series', 'show', ['/s'])
-        files = list(iter_files(BASE, 'tok', [section], session=session))
-        assert [f.path for f in files] == ['/s/e1.mp4']
-        assert session.calls[0][1]['type'] == 4
+        assert list(iter_files(BASE, 'tok', [section], session=session)) == []
+        assert session.calls == []
 
     def test_every_part_of_an_item_and_its_metadata(self):
         session = _session({'/library/sections/1/all': [
@@ -156,9 +165,11 @@ class TestListSectionsIgnoresCase:
     library.section() (the worker) does: ignoring case and spaces."""
 
     def test_case_and_spaces(self):
-        session = _session({'/library/sections': [SECTIONS_XML]})
-        sections = list_sections(BASE, 'tok', names=[' scenes', 'SERIES '], session=session)
-        assert [s.title for s in sections] == ['Scenes', 'Series']
+        xml = SECTIONS_XML.replace(b'</MediaContainer>',
+                                   b'<Directory key="5" title="Clips" type="movie"/></MediaContainer>')
+        session = _session({'/library/sections': [xml]})
+        sections = list_sections(BASE, 'tok', names=[' scenes', 'CLIPS '], session=session)
+        assert [s.title for s in sections] == ['Scenes', 'Clips']
 
     def test_same_library_named_twice(self):
         session = _session({'/library/sections': [SECTIONS_XML]})
