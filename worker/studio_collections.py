@@ -232,6 +232,7 @@ class StudioCollections:
         self._dressed: set = set()
         self._attempts: Dict[str, int] = {}
         self._registry: Optional[dict] = None
+        self._studio_names: Dict[str, bool] = {}
         self._dirty = False
         self._last_save = 0.0
 
@@ -292,6 +293,49 @@ class StudioCollections:
                 names.append(network_name)
                 studios[network_name] = (info.parent, self.network_prefix)
         return CollectionPlan(names=tuple(names), studios=studios, complete=complete, looked_up=looked_up)
+
+    def managed(self, plex_item, names) -> List[str]:
+        """The names among names that are collections this plugin makes.
+
+        Only these are ever taken off a scene; its other collections belong
+        to the user or another tool. A collection counts as this plugin's
+        when it is in the plugin's records for the item's library, when its
+        name starts with the site or network prefix, or when it is named
+        after a studio in Stash (the names older versions, and an empty
+        prefix, give). When Stash can't be asked, a name that needs asking
+        doesn't count, so nothing that may be the user's is taken off.
+        """
+        names = [n for n in names or [] if n]
+        if not names:
+            return []
+        try:
+            section_key = _section_key(plex_item.section())
+        except Exception as e:
+            log_debug(f"Could not reach the Plex library to read collection records: {e}")
+            section_key = None
+        registry = self._load_registry() if section_key else {}
+        prefixes = [p.casefold() for p in (self.site_prefix, self.network_prefix) if p.strip()]
+        ours = []
+        for name in names:
+            if section_key and self._key(section_key, name) in registry:
+                ours.append(name)
+            elif any(name.casefold().startswith(p) for p in prefixes):
+                ours.append(name)
+            elif self._is_studio(name):
+                ours.append(name)
+        return ours
+
+    def _is_studio(self, name: str) -> bool:
+        """True if Stash has a studio called name. Answers are kept for the
+        run; a failed lookup isn't, so the name is asked about again."""
+        key = name.casefold()
+        if key not in self._studio_names:
+            try:
+                self._studio_names[key] = self.lookup.lookup(name) is not None
+            except Exception as e:
+                log_debug(f"Could not ask Stash whether '{name}' is a studio, keeping it: {e}")
+                return False
+        return self._studio_names[key]
 
     # ----- registry of what this plugin wrote -----
 

@@ -471,9 +471,19 @@ sync. Run a full sync to move them all at once. Once empty, an old collection
 is deleted if the plugin dressed it and it shows no summary, poster or sort
 title set in Plex. Otherwise, delete it in Plex.
 
-Each scene is taken out of any collection it is in but shouldn't be, as before.
-If Stash can't be reached to look up a studio's network, the scene keeps its
-other collections until the next sync.
+**Your own collections stay.** A scene is taken out of a collection only when
+the collection is one the plugin makes and the scene no longer belongs in it.
+A collection counts as the plugin's when:
+
+- its name starts with `collection_site_prefix` or `collection_network_prefix`,
+- its name is the name of a studio in Stash (the names used with no prefix, and
+  by earlier versions), or
+- the plugin has dressed it (see `collection_art.json` below).
+
+Any other collection on a scene, such as one you made in Plex or one an older
+tool made, is left alone. A collection named with a prefix you no longer use
+counts only if the plugin dressed it; delete others in Plex. If Stash can't be
+reached, the scene keeps its other collections until the next sync.
 
 ### Summary and poster
 

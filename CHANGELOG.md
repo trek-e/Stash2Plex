@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Collection Details On by Default**: `collection_details` is on unless turned off, so existing studio collections get a summary and poster from Stash at their next sync. Only collections with no summary and Plex's tiled poster are changed. Turn the setting off to keep them as they are.
 - **Collection Matching**: Collection names are compared case-insensitively, as Plex compares them.
+- **Your Collections Are Kept**: A sync takes a scene out only of collections the plugin makes: ones named with a collection prefix or after a Stash studio, or that it has dressed. Before, it took scenes out of every other collection, including ones made by hand in Plex.
 - **Empty Collections**: A collection the plugin dressed is deleted once a sync leaves it empty, unless it shows a summary, poster or sort title set in Plex.
 - **Preserve Plex Edits**: With `preserve_plex_edits` on, scenes still keep their collections, and those collections now get their summary and poster filled in too.
 

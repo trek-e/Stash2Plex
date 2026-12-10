@@ -784,6 +784,54 @@ class TestDress:
 # StudioCollections.remove_if_empty
 # =============================================================================
 
+class TestManaged:
+
+    def test_recorded_collection_is_ours(self, tmp_path):
+        (tmp_path / REGISTRY_FILE).write_text(json.dumps({'collections': {'5|old name': {'sort': 'x'}}}))
+        m = manager(tmp_path)
+        assert m.managed(make_item({}), ['Old Name']) == ['Old Name']
+
+    def test_record_in_another_library_does_not_count(self, tmp_path):
+        (tmp_path / REGISTRY_FILE).write_text(json.dumps({'collections': {'6|old name': {'sort': 'x'}}}))
+        m = manager(tmp_path)
+        assert m.managed(make_item({}), ['Old Name']) == []
+
+    def test_prefixed_names_are_ours_any_case(self, tmp_path):
+        m = manager(tmp_path, collection_site_prefix='Site: ', collection_network_prefix='Network: ')
+        names = ['site: Anyone', 'Network: Someone', 'Studio: Example Studio', 'Favourites']
+        assert m.managed(make_item({}), names) == ['site: Anyone', 'Network: Someone']
+
+    def test_studio_names_are_ours(self, tmp_path):
+        m = manager(tmp_path, studios={'Blacked': BLACKED})
+        assert m.managed(make_item({}), ['Blacked', 'Favourites']) == ['Blacked']
+
+    def test_answers_are_kept_for_the_run(self, tmp_path):
+        m = manager(tmp_path, studios={'Blacked': BLACKED})
+        for _ in range(3):
+            m.managed(make_item({}), ['Blacked', 'Favourites'])
+        assert [c[0] for c in m.lookup.calls] == ['Blacked', 'Favourites']
+
+    def test_failed_lookup_keeps_the_name_and_asks_again(self, tmp_path):
+        m = manager(tmp_path, error=RuntimeError('down'))
+        assert m.managed(make_item({}), ['Blacked']) == []
+        assert m.managed(make_item({}), ['Blacked']) == []
+        assert len(m.lookup.calls) == 2
+
+    def test_unreachable_library_still_uses_prefixes(self, tmp_path):
+        m = manager(tmp_path, collection_site_prefix='Site: ')
+        item = make_item({})
+        item.section.side_effect = RuntimeError('no section')
+        assert m.managed(item, ['Site: Blacked', 'Favourites']) == ['Site: Blacked']
+
+    def test_blank_prefix_counts_for_nothing(self, tmp_path):
+        m = manager(tmp_path, collection_site_prefix=' ')
+        assert m.managed(make_item({}), ['Favourites']) == []
+
+    def test_nothing_to_check(self, tmp_path):
+        m = manager(tmp_path)
+        assert m.managed(make_item({}), []) == [] and m.lookup.calls == []
+
+
 class TestRemoveIfEmpty:
 
     def _managed(self, tmp_path, *names):
@@ -947,8 +995,53 @@ class TestWorkerCollections:
         self._sync(worker, item)
         item.edit.assert_called_once_with(**{
             'collection[0].tag.tag': 'Site: Blacked',
+            'collection[1].tag.tag': 'Network: Vixen Media Group',
             'collection.locked': 1,
         })
+
+    def test_users_own_collections_stay(self, worker):
+        item = _item('My favourites', 'Studio: Example Studio', 'Network: Old Network')
+        self._sync(worker, item)
+        item.edit.assert_called_once_with(**{
+            'collection[0].tag.tag': 'Site: Blacked',
+            'collection[1].tag.tag': 'Network: Vixen Media Group',
+            'collection[2].tag.tag': 'My favourites',
+            'collection[3].tag.tag': 'Studio: Example Studio',
+            'collection[].tag.tag-': 'Network: Old Network',
+            'collection.locked': 1,
+        })
+
+    def test_old_plain_studio_name_is_taken_off(self, worker):
+        item = _item('Blacked', 'Site: Blacked', 'Network: Vixen Media Group')
+        self._sync(worker, item)
+        assert item.edit.call_args.kwargs['collection[].tag.tag-'] == 'Blacked'
+
+    def test_name_kept_when_stash_cannot_say_if_it_is_a_studio(self, worker):
+        class DownForOthers(FakeLookup):
+            def lookup(self, name, scene_id=None):
+                if name != 'Blacked':
+                    raise RuntimeError('Stash down')
+                return super().lookup(name, scene_id)
+        worker._studio_collections.lookup = DownForOthers({'Blacked': BLACKED})
+        item = _item('Brazzers')
+        self._sync(worker, item)
+        edits = item.edit.call_args.kwargs
+        assert 'collection[].tag.tag-' not in edits
+        assert 'Brazzers' in edits.values()
+
+    def test_cleared_studio_keeps_users_collections(self, worker):
+        item = _item('Site: Blacked', 'My favourites')
+        needs_reload, _ = self._sync(worker, item, studio=None)
+        assert needs_reload is True
+        item.edit.assert_called_once_with(**{
+            'collection.locked': 1,
+            'collection[].tag.tag-': 'Site: Blacked',
+        })
+
+    def test_cleared_studio_with_only_users_collections_removes_nothing(self, worker):
+        item = _item('My favourites')
+        self._sync(worker, item, studio=None)
+        item.edit.assert_called_once_with(**{'collection.locked': 1})
 
     def test_cleared_studio_tidies_old_collections(self, worker, tmp_path):
         (tmp_path / REGISTRY_FILE).write_text(json.dumps({'collections': {'5|site: blacked': {'summary': 'x'}}}))
@@ -996,7 +1089,7 @@ class TestWorkerCollections:
 
     def test_tidy_failure_is_not_fatal(self, worker):
         worker._studio_collections.remove_if_empty = MagicMock(side_effect=RuntimeError('boom'))
-        needs_reload, result = self._sync(worker, _item('Other'))
+        needs_reload, result = self._sync(worker, _item('Site: Other'))
         assert needs_reload is True and result.warnings == []
         worker._studio_collections.remove_if_empty.assert_called_once()
 

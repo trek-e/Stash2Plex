@@ -2020,9 +2020,15 @@ class SyncWorker:
         studio = data.get('studio')
         if not studio:
             try:
+                # Only the plugin's own collections are taken off; the
+                # user's stay.
+                removed = (
+                    self._get_studio_collections().managed(plex_item, current_collections)
+                    if current_collections else []
+                )
                 clear_edits = {'collection.locked': 1}
-                if current_collections:
-                    clear_edits['collection[].tag.tag-'] = ','.join(current_collections)
+                if removed:
+                    clear_edits['collection[].tag.tag-'] = ','.join(removed)
                 plex_item.edit(**clear_edits)
                 log_debug("Clearing collection (Stash studio is empty)")
                 result.add_success('collection')
@@ -2030,7 +2036,7 @@ class SyncWorker:
                 log_warn(f" Failed to clear collection: {e}")
                 result.add_warning('collection', e)
                 return False
-            self._tidy_collections(plex_item, current_collections)
+            self._tidy_collections(plex_item, removed)
             return True
 
         collections = self._get_studio_collections()
@@ -2039,16 +2045,18 @@ class SyncWorker:
             desired = list(plan.names)
             desired_keys = {name.casefold() for name in desired}
             current_keys = {name.casefold() for name in current_collections}
-            # An incomplete plan (studio not found in Stash) doesn't know the
-            # network collection, so leave the item's other collections alone.
-            removed = (
-                [c for c in current_collections if c.casefold() not in desired_keys]
-                if plan.complete else []
-            )
+            others = [c for c in current_collections if c.casefold() not in desired_keys]
+            # Only the plugin's own collections are taken off; collections the
+            # user made stay. An incomplete plan (studio not found in Stash)
+            # doesn't know the network collection, so then nothing is taken off.
+            removed = collections.managed(plex_item, others) if plan.complete and others else []
+            kept = [c for c in others if c not in removed]
             missing = [name for name in desired if name.casefold() not in current_keys]
             needs_reload = False
             if missing or removed:
-                coll_edits = {f'collection[{i}].tag.tag': name for i, name in enumerate(desired)}
+                # The collections kept are sent too, so they stay whether
+                # Plex adds to the item's list or replaces it.
+                coll_edits = {f'collection[{i}].tag.tag': name for i, name in enumerate(desired + kept)}
                 if removed:
                     coll_edits['collection[].tag.tag-'] = ','.join(removed)
                 coll_edits['collection.locked'] = 1
