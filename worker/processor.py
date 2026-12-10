@@ -1489,6 +1489,9 @@ class SyncWorker:
                 continue
 
             actual_value = getattr(plex_item, attr_name, None)
+            if attr_name == 'originallyAvailableAt' and hasattr(actual_value, 'strftime'):
+                # Plex hands the date back as a datetime ('2024-03-16 00:00:00')
+                actual_value = actual_value.strftime('%Y-%m-%d')
 
             # Convert to string for comparison (handle None)
             expected_str = str(expected_value) if expected_value else ''
@@ -1529,7 +1532,10 @@ class SyncWorker:
             success_log: Message to log at info level once the write is confirmed
         """
         actual = [t.tag for t in getattr(plex_item, attr, [])]
-        missing = [name for name in expected if name not in actual]
+        # Plex keeps the spelling of a name it already had ('Pool party' for
+        # 'Pool Party'), so the check ignores case.
+        present = {name.casefold() for name in actual}
+        missing = [name for name in expected if name.casefold() not in present]
         if missing:
             log_warn(
                 f"Verification failed for {field}: expected {expected} to be present "
@@ -1812,12 +1818,16 @@ class SyncWorker:
 
         try:
             sanitized = [sanitize_for_plex(p, max_length=MAX_PERFORMER_NAME_LENGTH) for p in performers]
+            # Plex treats performer names case-insensitively, server-wide.
+            sanitized = list({p.casefold(): p for p in reversed(sanitized)}.values())[::-1]
             if len(sanitized) > MAX_PERFORMERS:
                 log_warn(f"Truncating performers list from {len(sanitized)} to {MAX_PERFORMERS}")
                 sanitized = sanitized[:MAX_PERFORMERS]
 
-            removed = [a for a in current_actors if a not in sanitized] if not self.config.preserve_plex_edits else []
-            new_performers = [p for p in sanitized if p not in current_actors]
+            wanted = {p.casefold() for p in sanitized}
+            have = {a.casefold() for a in current_actors}
+            removed = [a for a in current_actors if a.casefold() not in wanted] if not self.config.preserve_plex_edits else []
+            new_performers = [p for p in sanitized if p.casefold() not in have]
 
             if _dbg:
                 log_info(f"[DEBUG] Performers: current={current_actors}, new={new_performers}, removed={removed}")
@@ -1929,14 +1939,19 @@ class SyncWorker:
 
         try:
             sanitized = [sanitize_for_plex(t, max_length=MAX_TAG_NAME_LENGTH) for t in tags]
+            # Plex treats tag names case-insensitively, server-wide: an
+            # existing 'Pool party' is what a write of 'Pool Party' links to.
+            sanitized = list({t.casefold(): t for t in reversed(sanitized)}.values())[::-1]
             if len(sanitized) > max_tags:
                 log_warn(f"Truncating tags list from {len(sanitized)} to {max_tags}")
                 sanitized = sanitized[:max_tags]
 
             if _dbg:
                 log_info(f"[DEBUG] Tags: current={current_genres}, new_from_stash={sanitized}")
-            removed = [g for g in current_genres if g not in sanitized] if not self.config.preserve_plex_edits else []
-            new_tags = [t for t in sanitized if t not in current_genres]
+            wanted = {t.casefold() for t in sanitized}
+            have = {g.casefold() for g in current_genres}
+            removed = [g for g in current_genres if g.casefold() not in wanted] if not self.config.preserve_plex_edits else []
+            new_tags = [t for t in sanitized if t.casefold() not in have]
 
             if new_tags or removed:
                 genre_edits = {f'genre[{i}].tag.tag': name for i, name in enumerate(sanitized)}
