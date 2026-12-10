@@ -20,9 +20,11 @@ from shared.log import create_logger
 
 log_trace, log_debug, log_info, log_warn, log_error = create_logger("PlexInventory")
 
-# Library types that can hold scenes, and the item type to list for each:
-# movies are type 1, a show library's episodes are type 4.
-_ITEM_TYPE = {'movie': 1, 'show': 4}
+# Library types that can hold scenes, and the item type to list for each.
+# Only movie libraries (Plex's "Other Videos" libraries are movie libraries
+# too): the worker's search finds shows, not episodes, in a TV library, so a
+# scene listed there could be synced by Sync All but by nothing else.
+_ITEM_TYPE = {'movie': 1}
 
 PAGE_SIZE = 500
 
@@ -66,11 +68,11 @@ def list_sections(
     session=None,
     timeout: float = 30.0,
 ) -> List[PlexSection]:
-    """The movie and show libraries to work on.
+    """The movie libraries to work on (including "Other Videos" ones).
 
     With `names` (the plex_library setting), those libraries in that order;
-    names Plex doesn't have are logged and skipped. Without, every movie and
-    show library, as the worker searches when plex_library is empty.
+    names Plex doesn't have, and libraries of other types (TV, music,
+    photos), are logged and skipped. Without, every movie library.
     """
     root = _get_xml(_session(session), base_url, token, '/library/sections', None, timeout)
     found = []
@@ -95,7 +97,9 @@ def list_sections(
         if section is None:
             missing.append(name)
         elif section.type not in _ITEM_TYPE:
-            log_warn(f"Plex library '{name}' is a {section.type} library; skipping it")
+            kind = 'TV' if section.type == 'show' else section.type
+            log_warn(f"Plex library '{name}' is a {kind} library; Stash2Plex syncs scenes "
+                     f"to movie and Other Videos libraries only, so it is skipped")
         else:
             if section not in chosen:
                 chosen.append(section)
