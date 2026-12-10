@@ -48,6 +48,11 @@ log_trace, log_debug, log_info, log_warn, log_error = create_logger("Art")
 
 POSTER_SIZE = (1000, 1500)
 
+# Fit posters' backdrop blur, in poster pixels, and how much smaller the
+# backdrop is drawn before it is blurred.
+_BLUR_RADIUS = 40
+_BLUR_SCALE = 4
+
 # Dark, muted backgrounds that white text and most logos read well on.
 _PALETTE = (
     '#1f3a5f', '#3d2c5e', '#5e2c3d', '#2c5e4a',
@@ -123,7 +128,13 @@ def fit_poster(data: bytes, size=POSTER_SIZE,
         return None
     try:
         shot = shot.convert('RGB')
-        bg = ImageOps.fit(shot, size).filter(ImageFilter.GaussianBlur(40))
+        # The backdrop is blurred at a quarter of the size and scaled up:
+        # the same look (it is heavily blurred and darkened anyway) for a
+        # fraction of the work.
+        small = (max(1, size[0] // _BLUR_SCALE), max(1, size[1] // _BLUR_SCALE))
+        bg = ImageOps.fit(shot, small, Image.BILINEAR) \
+            .filter(ImageFilter.GaussianBlur(_BLUR_RADIUS / _BLUR_SCALE)) \
+            .resize(size, Image.BICUBIC)
         visibility = min(100.0, max(0.0, float(visibility)))
         bg = Image.blend(Image.new('RGB', size, 'black'), bg, visibility / 100)
         # Scale the screenshot to the poster's width (or height, if it's

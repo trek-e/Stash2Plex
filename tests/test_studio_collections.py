@@ -170,6 +170,25 @@ class TestCollectionArt:
         poster = Image.open(io.BytesIO(collection_art.fit_poster(png(320, 180, (255, 0, 0, 255)))))
         assert poster.getpixel((5, 750))[0] > 200 and poster.getpixel((995, 750))[0] > 200
 
+    def test_quick_backdrop_blur_looks_like_a_full_size_blur(self):
+        from PIL import ImageChops, ImageFilter, ImageOps, ImageStat
+        # A striped picture, so the blur has detail to smooth out.
+        shot = Image.new('RGB', (1920, 1080))
+        for x in range(0, 1920, 120):
+            shot.paste((255, 200, 40) if (x // 120) % 2 else (20, 60, 220), (x, 0, x + 60, 1080))
+        buf = io.BytesIO()
+        shot.save(buf, 'PNG')
+        poster = Image.open(io.BytesIO(collection_art.fit_poster(buf.getvalue(), visibility=100)))
+        full = ImageOps.fit(shot, (1000, 1500)).filter(ImageFilter.GaussianBlur(40))
+        # Compare the backdrop only (top band above the centred screenshot).
+        band = (0, 0, 1000, 400)
+        diff = ImageStat.Stat(ImageChops.difference(poster.crop(band), full.crop(band)))
+        assert max(diff.mean) < 3
+
+    def test_fit_poster_at_a_tiny_size(self):
+        data = collection_art.fit_poster(png(1920, 1080), size=(3, 4))
+        assert jpeg_size(data) == ('JPEG', (3, 4))
+
     def test_logo_poster_is_portrait_jpeg(self):
         assert jpeg_size(collection_art.logo_poster(png(600, 200), 'Site: X')) == ('JPEG', (1000, 1500))
 
