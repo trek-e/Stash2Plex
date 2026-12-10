@@ -42,7 +42,7 @@
     {
       key: 'sync', title: 'What to sync', fields: [
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline', 'sync_date',
-        'sync_performers', 'sync_tags', 'max_tags', 'sync_poster', 'poster_style',
+        'sync_performers', 'performer_photos', 'sync_tags', 'max_tags', 'sync_poster', 'poster_style',
         'poster_backdrop_visibility', 'sync_background', 'preserve_plex_edits']
     },
     {
@@ -71,7 +71,7 @@
     sync_studio: 'sync_master', sync_summary: 'sync_master', sync_tagline: 'sync_master',
     sync_date: 'sync_master', sync_performers: 'sync_master', sync_tags: 'sync_master',
     sync_poster: 'sync_master', sync_background: 'sync_master', sync_collection: 'sync_master',
-    max_tags: 'sync_tags', poster_style: 'sync_poster',
+    max_tags: 'sync_tags', poster_style: 'sync_poster', performer_photos: 'sync_performers',
     collection_site_prefix: 'sync_collection', collection_network: 'sync_collection',
     collection_network_prefix: 'collection_network', collection_details: 'sync_collection',
     collection_text_posters: 'collection_details', collection_sort_ignore_prefix: 'sync_collection',
@@ -91,6 +91,7 @@
     reconcile_interval: ['never', 'hourly', 'daily', 'weekly'],
     reconcile_scope: ['all', '24h', '7days'],
     poster_style: ['fit', 'crop'],
+    performer_photos: ['auto', 'stash-box', 'off'],
   };
 
   // ---------------------------------------------------------------------------
