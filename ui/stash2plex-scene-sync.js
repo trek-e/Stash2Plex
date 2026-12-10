@@ -11,6 +11,9 @@
  * The job queues the scenes for Plex without the "already synced" check (the
  * user asked for them by hand) and processes the queue.
  *
+ * Both are hidden while the plugin setting show_sync_buttons is saved as off
+ * (never saved counts as on).
+ *
  * Plain JavaScript with React.createElement: Stash loads plugin files as they
  * are, without a build step.
  */
@@ -42,6 +45,56 @@
         if (body.errors && body.errors.length) throw new Error(body.errors[0].message);
         return body.data;
       });
+  }
+
+  // ---------------------------------------------------------------------------
+  // The show_sync_buttons setting
+  // ---------------------------------------------------------------------------
+
+  var SETTING = 'show_sync_buttons';
+
+  // On unless saved as off.
+  function buttonsOn(configuration) {
+    var plugins = configuration && configuration.plugins;
+    var mine = plugins && plugins[PLUGIN_ID];
+    var value = mine ? mine[SETTING] : undefined;
+    return !(value === false || value === 'false');
+  }
+
+  var StashService = api.utils && api.utils.StashService;
+  var useConfiguration = StashService && StashService.useConfiguration;
+
+  // Without Stash's configuration hook: ask once, and tell the buttons.
+  var fetchState = 'idle'; // then 'loading', then 'done'
+  var fetchedOn = false;
+  var listeners = [];
+  function fetchSetting() {
+    if (fetchState !== 'idle') return;
+    fetchState = 'loading';
+    graphql('query { configuration { plugins(include: ["' + PLUGIN_ID + '"]) } }')
+      .then(function (data) { fetchedOn = buttonsOn(data && data.configuration); })
+      .catch(function () { fetchedOn = true; }) // can't tell: the default is on
+      .then(function () {
+        fetchState = 'done';
+        listeners.slice().forEach(function (fn) { fn(fetchedOn); });
+      });
+  }
+
+  // Whether to show the buttons. Uses Stash's cached configuration where it
+  // can, so switching the setting takes effect without reloading the page.
+  function useButtonsOn() {
+    if (useConfiguration) {
+      var q = useConfiguration();
+      if (!q || !q.data) return false; // still loading: don't flash the buttons
+      return buttonsOn(q.data.configuration);
+    }
+    var s = useState(fetchState === 'done' ? fetchedOn : false);
+    React.useEffect(function () {
+      listeners.push(s[1]);
+      fetchSetting();
+      return function () { listeners = listeners.filter(function (fn) { return fn !== s[1]; }); };
+    }, []);
+    return s[0];
   }
 
   function describe(ids) {
@@ -87,7 +140,9 @@
 
   // Scene page toolbar button, styled like the other toolbar buttons.
   function SceneSyncButton(props) {
+    var on = useButtonsOn();
     var sync = useSync([String(props.sceneId)]);
+    if (!on) return null;
     return h(B.Button, {
       variant: 'secondary',
       className: 'minimal s2p-scene-sync',
@@ -99,8 +154,10 @@
 
   // Floating button shown while scenes are selected in a list.
   function SelectionSyncBar(props) {
+    var on = useButtonsOn();
     var sync = useSync(props.ids);
     var n = props.ids.length;
+    if (!on) return null;
     return h('div', { className: 's2p-selection-sync' },
       h(B.Button, {
         variant: 'secondary',

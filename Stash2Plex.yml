@@ -200,6 +200,10 @@ settings:
     displayName: "Obfuscate Paths in Logs"
     description: "Replace file paths in logs with random word substitutions to protect privacy when sharing logs"
     type: BOOLEAN
+  show_sync_buttons:
+    displayName: "Show Sync to Plex Buttons"
+    description: "Show the Sync to Plex button on scene pages and the Sync N scenes to Plex button in scene lists (default: true; turn off to hide them)"
+    type: BOOLEAN
   reconcile_interval:
     displayName: "Auto-Reconciliation Interval"
     description: "How often to auto-check for metadata gaps (never/hourly/daily/weekly). Default: never"

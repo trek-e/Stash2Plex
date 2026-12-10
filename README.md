@@ -122,7 +122,8 @@ To push one scene now, open it and click **Sync to Plex** (the sync icon in
 the toolbar, beside Organized). To push several, select them in any scene
 list and click **Sync N scenes to Plex** in the bottom corner. Either starts a
 background job, visible in Stash's job list, that queues those scenes even if
-they were synced before and then processes the queue.
+they were synced before and then processes the queue. To hide both buttons,
+turn off `show_sync_buttons`.
 
 ## Documentation
 

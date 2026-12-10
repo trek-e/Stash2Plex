@@ -243,6 +243,24 @@ These settings have no usable defaults and must be configured before Stash2Plex 
 
 ---
 
+### show_sync_buttons
+
+| Property | Value |
+|----------|-------|
+| Type | BOOLEAN |
+| Required | No |
+| Default | `true` |
+
+**Description:** Show the **Sync to Plex** button in a scene's toolbar and the **Sync N scenes to Plex** button that appears while scenes are selected in a scene list.
+
+**Behavior:**
+- **When true (or never set):** both buttons are shown.
+- **When false:** both buttons are hidden. The plugin's tasks and hooks work as before.
+
+**Note:** Stash's plain settings list shows a switch that was never saved as off, but the buttons stay on until it is saved as off. The change takes effect without reloading the page.
+
+---
+
 ## Reconciliation Settings
 
 ### reconcile_interval

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Sync to Plex Buttons**: A **Sync to Plex** button in a scene's toolbar, and a **Sync N scenes to Plex** button while scenes are selected in any scene list, start a background job that queues just those scenes for Plex and processes the queue. They skip the "already synced" check and the queue's one-week "recently completed" check, so a scene can be pushed again on demand. The job then processes the whole queue, including jobs other tasks queued, so it can run longer than its own scenes need.
+- **Sync to Plex Buttons**: A **Sync to Plex** button in a scene's toolbar, and a **Sync N scenes to Plex** button while scenes are selected in any scene list, start a background job that queues just those scenes for Plex and processes the queue. They skip the "already synced" check and the queue's one-week "recently completed" check, so a scene can be pushed again on demand. The job then processes the whole queue, including jobs other tasks queued, so it can run longer than its own scenes need. Setting `show_sync_buttons` (default on) hides both buttons when turned off.
 - **Busy Warning**: When the limit of concurrent Stash2Plex processes is reached, a task started by the user (a button or a Plugin Task) now logs a warning that it did not run, instead of a trace line. Hooks stay quiet.
 - **`sync_scenes` Task Mode**: Queues the scenes given in `scene_ids` (a list, one ID or a comma-separated string; up to 5000 per run), fetching them from Stash 100 at a time. The buttons above use it through `runPluginTask`.
 
