@@ -59,7 +59,7 @@
     {
       key: 'advanced', title: 'Advanced', fields: [
         'enabled', 'stash_url', 'stash_api_key', 'max_retries', 'poll_interval',
-        'connect_timeout', 'read_timeout', 'debug_logging', 'obfuscate_paths']
+        'connect_timeout', 'read_timeout', 'job_delay_ms', 'debug_logging', 'obfuscate_paths']
     },
   ];
 
