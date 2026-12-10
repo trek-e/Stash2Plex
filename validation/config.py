@@ -163,6 +163,14 @@ class Stash2PlexConfig(BaseModel):
         description="Maximum number of tags/genres to sync per item (Plex has no documented limit; default: 100)"
     )
 
+    # Pause after each synced scene
+    job_delay_ms: int = Field(
+        default=150,
+        ge=0,
+        le=5000,
+        description="Milliseconds to pause after each synced scene (0 = no pause; default: 150)"
+    )
+
     # Debug / privacy settings
     debug_logging: bool = Field(
         default=False,
@@ -282,6 +290,27 @@ class Stash2PlexConfig(BaseModel):
                 return normalized
         raise ValueError(f"reconcile_scope must be one of {valid}, got: {v}")
 
+    @field_validator('job_delay_ms', mode='before')
+    @classmethod
+    def _clamp_job_delay(cls, value):
+        default = 150
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return default
+        try:
+            if isinstance(value, bool):
+                raise TypeError
+            number = float(str(value).strip().removesuffix('ms').strip()) if isinstance(value, str) else float(value)
+            if number != number:  # NaN
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            log_warn(f"job_delay_ms: {value!r} is not a number, using {default} ms")
+            return default
+        if number < 0 or number > 5000:
+            clamped = 0 if number < 0 else 5000
+            log_warn(f"job_delay_ms: {value!r} is outside 0-5000, using {clamped} ms")
+            return clamped
+        return int(round(number))
+
     @field_validator(
         'strict_matching', 'preserve_plex_edits',
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline',
@@ -324,7 +353,8 @@ class Stash2PlexConfig(BaseModel):
             f"read_timeout={self.plex_read_timeout}s, "
             f"dlq_retention_days={self.dlq_retention_days}, "
             f"strict_matching={self.strict_matching}, "
-            f"preserve_plex_edits={self.preserve_plex_edits}"
+            f"preserve_plex_edits={self.preserve_plex_edits}, "
+            f"job_delay_ms={self.job_delay_ms}"
         )
         # Debug/privacy settings
         if self.debug_logging:

@@ -1072,16 +1072,16 @@ def handle_process_queue():
             log_info("Queue already being drained by another process — skipping")
             return
 
-        # Optional throughput tuning for large backlog drains.
-        # Env override example: STASH2PLEX_BATCH_JOB_DELAY_SECS=0.03
-        job_delay_secs = 0.15
+        # Pause between scenes: the job_delay_ms setting. The older
+        # environment override still wins when set, e.g.
+        # STASH2PLEX_BATCH_JOB_DELAY_SECS=0.03
+        job_delay_secs = worker_local.job_delay_secs()
         try:
             env_delay = os.getenv('STASH2PLEX_BATCH_JOB_DELAY_SECS')
             if env_delay is not None and env_delay.strip() != '':
                 job_delay_secs = max(0.0, float(env_delay))
         except Exception:
-            log_warn("Invalid STASH2PLEX_BATCH_JOB_DELAY_SECS value, using default 0.15s")
-            job_delay_secs = 0.15
+            log_warn(f"Invalid STASH2PLEX_BATCH_JOB_DELAY_SECS value, using {job_delay_secs:.3f}s")
 
         log_info(f"Process queue batch delay: {job_delay_secs:.3f}s")
         try:

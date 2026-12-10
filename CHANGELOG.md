@@ -5,6 +5,16 @@ All notable changes to Stash2Plex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Pause Between Scenes Setting**: `job_delay_ms` sets the pause after each synced scene (default 150 ms, as before). It applies to the background worker and to the Process Queue task. Before, the pause was fixed, and could be changed only for Process Queue through an environment variable that Docker installs rarely set. With 0, a large sync runs about 40% faster.
+
+### Changed
+
+- **Sync Timestamps in SQLite**: The time each scene was last synced is now kept in `sync_timestamps.db` instead of `sync_timestamps.json`. The JSON file was read and rewritten in full after every scene, so each save got slower as the library grew. Now a save writes one row. The old file is imported on first use and kept as `sync_timestamps.json.imported`. An unreadable one is kept as `sync_timestamps.json.bad`. A version older than this one won't see timestamps saved after the upgrade.
+
 ## [1.6.11] - 2026-05-09
 
 ### Fixed

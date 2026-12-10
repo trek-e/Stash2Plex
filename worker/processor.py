@@ -859,12 +859,21 @@ class SyncWorker:
 
                 outcome = self._handle_job(item, _recently_synced, _sync_timestamps)
                 if outcome == 'success':
-                    time.sleep(0.15)  # Brief pause between jobs to avoid overwhelming Plex
+                    delay = self.job_delay_secs()
+                    if delay > 0:
+                        time.sleep(delay)  # job_delay_ms: pause between scenes
 
             except Exception as e:
                 # Worker loop error: log and continue
                 log_error(f"Worker loop error: {e}")
                 time.sleep(1)  # Avoid tight loop on persistent errors
+
+    def job_delay_secs(self) -> float:
+        """The pause after each synced scene, from the job_delay_ms setting."""
+        value = getattr(self.config, 'job_delay_ms', 150)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            value = 150
+        return min(max(float(value), 0.0), 5000.0) / 1000.0
 
     def run_batch(
         self,
