@@ -177,6 +177,7 @@ Control which metadata fields sync from Stash to Plex. All enabled by default.
 | `sync_tagline` | boolean | `true` | Sync tagline |
 | `sync_date` | boolean | `true` | Sync release date |
 | `sync_performers` | boolean | `true` | Sync performers as actors |
+| `performer_photos` | string | `auto` | Performer photos Plex can show: from StashDB and other stash-box sites, else uploaded from Stash |
 | `sync_tags` | boolean | `true` | Sync tags as genres |
 | `sync_poster` | boolean | `true` | Sync poster image |
 | `sync_background` | boolean | `true` | Sync background/fanart image |

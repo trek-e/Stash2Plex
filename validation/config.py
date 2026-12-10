@@ -124,6 +124,13 @@ class Stash2PlexConfig(BaseModel):
         default=True,
         description="Sync performers as Plex actors"
     )
+    performer_photos: str = Field(
+        default="auto",
+        description="Performer photos Plex can show: 'auto' uses the performer's photo "
+                    "from a linked stash-box site (StashDB, FansDB, JAVStash, ThePornDB...) "
+                    "or else uploads the Stash photo into Plex; 'stash-box' never uploads; "
+                    "'off' leaves photos alone"
+    )
     sync_tags: bool = Field(
         default=True,
         description="Sync tags as Plex genres"
@@ -282,6 +289,22 @@ class Stash2PlexConfig(BaseModel):
                 return normalized
         raise ValueError(f"reconcile_scope must be one of {valid}, got: {v}")
 
+    @field_validator('performer_photos', mode='before')
+    @classmethod
+    def validate_performer_photos(cls, v):
+        """auto, stash-box or off; anything else means auto, with a warning."""
+        valid = ('auto', 'stash-box', 'off')
+        if v is None or (isinstance(v, str) and v.strip() == ''):
+            return 'auto'
+        if isinstance(v, str):
+            normalized = v.strip().lower().replace('_', '-').replace(' ', '-')
+            if normalized == 'stashbox':
+                normalized = 'stash-box'
+            if normalized in valid:
+                return normalized
+        log_warn(f"performer_photos must be one of {valid}, got {v!r}; using 'auto'")
+        return 'auto'
+
     @field_validator(
         'strict_matching', 'preserve_plex_edits',
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline',
@@ -347,6 +370,8 @@ class Stash2PlexConfig(BaseModel):
             log_info(f"Field sync: enabled except {toggles_off}")
         else:
             log_info("Field sync: all fields enabled")
+        if self.sync_master and self.sync_performers:
+            log_info(f"Performer photos: {self.performer_photos}")
 
 
 def accepted_setting_names() -> set[str]:

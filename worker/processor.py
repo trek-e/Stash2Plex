@@ -1253,6 +1253,7 @@ class SyncWorker:
         _dbg = getattr(self.config, 'debug_logging', False)
 
         scene_id = job.get('scene_id')
+        self._current_scene_id = scene_id
         data = job.get('data', {})
         file_path = data.get('path')
 
@@ -1787,6 +1788,14 @@ class SyncWorker:
             if isinstance(current_actors_raw, (list, tuple))
             else []
         )
+        # Photos Plex has now, by name. Rewriting the actor list without them
+        # clears them, so they are sent back with the names.
+        current_photos = {}
+        if isinstance(current_actors_raw, (list, tuple)):
+            for actor in current_actors_raw:
+                thumb = getattr(actor, 'thumb', None)
+                if isinstance(thumb, str) and thumb:
+                    current_photos[actor.tag.casefold()] = thumb
 
         if self.config.preserve_plex_edits and current_actors:
             log_trace("Preserving existing Plex performers (preserve_plex_edits=True)")
@@ -1818,16 +1827,25 @@ class SyncWorker:
 
             removed = [a for a in current_actors if a not in sanitized] if not self.config.preserve_plex_edits else []
             new_performers = [p for p in sanitized if p not in current_actors]
+            photos = self._choose_performer_photos(plex_item, sanitized, current_photos)
 
             if _dbg:
-                log_info(f"[DEBUG] Performers: current={current_actors}, new={new_performers}, removed={removed}")
+                log_info(f"[DEBUG] Performers: current={current_actors}, new={new_performers}, removed={removed}, "
+                         f"new photos={list(photos)}")
 
-            if new_performers or removed:
-                actor_edits = {f'actor[{i}].tag.tag': name for i, name in enumerate(sanitized)}
+            if new_performers or removed or photos:
+                actor_edits = {}
+                for i, name in enumerate(sanitized):
+                    actor_edits[f'actor[{i}].tag.tag'] = name
+                    thumb = photos.get(name) or current_photos.get(name.casefold())
+                    if thumb:
+                        actor_edits[f'actor[{i}].tag.thumb'] = thumb
                 if removed:
                     actor_edits['actor[].tag.tag-'] = ','.join(removed)
                 actor_edits['actor.locked'] = 1
                 plex_item.edit(**actor_edits)
+                if photos:
+                    log_info(f"Set performer photos for {', '.join(photos)}")
                 if new_performers:
                     log_trace(f"Wrote {len(new_performers)} performers, pending verification: {new_performers}")
                     pending_verifications.append({
@@ -1835,7 +1853,8 @@ class SyncWorker:
                         'success_log': f"Added {len(new_performers)} performers: {new_performers}",
                     })
                 else:
-                    log_debug(f"Removed {len(removed)} stale performers: {removed}")
+                    if removed:
+                        log_debug(f"Removed {len(removed)} stale performers: {removed}")
                     result.add_success('performers')
                 return True
             else:
@@ -1846,6 +1865,56 @@ class SyncWorker:
             log_warn(f" Failed to sync performers: {e}")
             result.add_warning('performers', e)
             return False
+
+    def _choose_performer_photos(self, plex_item, names: list, current_photos: dict) -> dict:
+        """New photos for performers whose Plex photo is missing or can't be shown.
+
+        Never fails the performer sync: on any error, no photos change.
+        """
+        mode = getattr(self.config, 'performer_photos', 'auto')
+        if mode not in ('auto', 'stash-box') or not names:
+            return {}
+        try:
+            helper = getattr(self, '_performer_photos', None)
+            if helper is None or helper.mode != mode:
+                from plex.performer_photos import PerformerPhotos
+                helper = PerformerPhotos(
+                    self._stash_graphql, self._fetch_stash_image,
+                    data_dir=getattr(self, 'data_dir', None), mode=mode)
+                self._performer_photos = helper
+            from validation.limits import MAX_PERFORMER_NAME_LENGTH
+            from validation.sanitizers import sanitize_for_plex
+            return helper.choose(
+                plex_item, getattr(self, '_current_scene_id', None), names, current_photos,
+                canon=lambda n: sanitize_for_plex(n, max_length=MAX_PERFORMER_NAME_LENGTH))
+        except Exception as e:
+            log_warn(f"Could not set performer photos: {e}")
+            return {}
+
+    def _stash_graphql(self, query: str, variables: dict) -> dict:
+        """Run a query against Stash and return its data (raises on failure)."""
+        import json
+        import urllib.request
+
+        stash_url = getattr(self.config, 'stash_url', None)
+        if not stash_url:
+            raise RuntimeError("stash_url is not configured")
+        req = urllib.request.Request(
+            f"{stash_url.rstrip('/')}/graphql",
+            data=json.dumps({'query': query, 'variables': variables}).encode(),
+            headers={'Content-Type': 'application/json'},
+        )
+        api_key = getattr(self.config, 'stash_api_key', None)
+        if api_key:
+            req.add_header('ApiKey', api_key)
+        session_cookie = getattr(self.config, 'stash_session_cookie', None)
+        if session_cookie:
+            req.add_header('Cookie', session_cookie)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = json.loads(resp.read().decode())
+        if body.get('errors') and not body.get('data'):
+            raise RuntimeError(body['errors'][0].get('message', 'Stash query failed'))
+        return body.get('data') or {}
 
     def _upload_image(self, plex_item, url: str, upload_fn, field_name: str, result, _dbg: bool):
         """Download image from Stash and upload to Plex.

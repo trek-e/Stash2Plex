@@ -395,6 +395,7 @@ Control which metadata fields sync from Stash to Plex. All toggles are **enabled
 | `sync_tagline` | boolean | `true` | Sync tagline to Plex |
 | `sync_date` | boolean | `true` | Sync release date to Plex |
 | `sync_performers` | boolean | `true` | Sync performers as Plex actors |
+| `performer_photos` | string | `auto` | Give performers a photo Plex can show (see below) |
 | `sync_tags` | boolean | `true` | Sync tags as Plex genres |
 | `sync_poster` | boolean | `true` | Sync poster image to Plex |
 | `sync_background` | boolean | `true` | Sync background/fanart image to Plex |
@@ -437,6 +438,47 @@ sync_master: false
 ```
 
 > **Note:** Title and file path are always synced (required for matching) and cannot be toggled off.
+
+### performer_photos
+
+| Property | Value |
+|----------|-------|
+| Type | string |
+| Default | `auto` |
+| Options | `auto`, `stash-box`, `off` |
+
+Plex shows a performer's photo by fetching it from the address stored with the
+performer, and it refuses addresses on the local network. A photo that points
+at Stash (`http://192.168.1.10:9999/performer/1/image`, as some Plex agents
+set) is kept but never shown.
+
+When a scene syncs, each of its performers whose photo Plex can't show, or who
+has none, gets one Plex can:
+
+1. **From a stash-box site.** If the performer is linked to StashDB, FansDB,
+   JAVStash, ThePornDB or another stash-box site set up in Stash (Settings ›
+   Metadata Providers), their photo on that site is used. Sites are tried in
+   the order Stash lists them, using the API keys saved there.
+2. **Uploaded from Stash** (`auto` only). Otherwise the performer's photo in
+   Stash is uploaded into Plex. Plex has no upload for performers, so the photo
+   is stored as an extra poster of the scene being synced; the scene keeps its
+   own poster. Plex then reads the photo from its own storage. If that scene is
+   later removed from Plex, the photo goes with it, and the next sync of another
+   scene with the performer puts it back.
+
+Before a photo is used, Plex is asked to load it, so an address Plex can't
+fetch is never stored. A photo Plex can already show is left alone, whoever
+set it. Plex keeps one photo per performer name across the whole server, so a
+photo set through one scene appears in every library.
+
+- **auto:** stash-box photo, or else upload the Stash photo.
+- **stash-box:** stash-box photos only; nothing is uploaded.
+- **off:** performer photos are left as they are.
+
+Performers without a photo in Stash (Stash's grey silhouette) are not given
+one. Lookups are remembered in `performer_photos.json` in the plugin's data
+folder, so each performer is looked up about once a month, not on every sync.
+A value other than these three is logged as a warning and treated as `auto`.
 
 ---
 

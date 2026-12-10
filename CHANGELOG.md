@@ -5,6 +5,16 @@ All notable changes to Stash2Plex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Performer Photos**: Performers get a photo Plex can show. Plex refuses photo addresses on the local network, so photos pointing at Stash never appear. `performer_photos` (`auto` by default) uses the performer's photo from a linked stash-box site (StashDB, FansDB, JAVStash, ThePornDB...) when Plex can load it, and otherwise uploads the Stash photo into Plex. `stash-box` never uploads; `off` leaves photos alone. Photos Plex can already show are kept.
+
+### Fixed
+
+- **Performer Photos Kept**: Changing a scene's performers no longer clears the photos of the performers that stay.
+
 ## [1.6.11] - 2026-05-09
 
 ### Fixed
