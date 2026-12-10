@@ -154,6 +154,10 @@ class TestCollectionArt:
         assert r > 200 and g < 40
         assert poster.getpixel((500, 5))[0] < r
 
+    def test_fit_poster_backdrop_is_about_half_brightness(self):
+        poster = Image.open(io.BytesIO(collection_art.fit_poster(png(1920, 1080, (255, 255, 255, 255)))))
+        assert 110 <= poster.getpixel((500, 5))[0] <= 140
+
     def test_fit_poster_enlarges_small_screenshots_to_full_width(self):
         poster = Image.open(io.BytesIO(collection_art.fit_poster(png(320, 180, (255, 0, 0, 255)))))
         assert poster.getpixel((5, 750))[0] > 200 and poster.getpixel((995, 750))[0] > 200

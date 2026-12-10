@@ -106,6 +106,11 @@ def _scaled(img, box, max_scale: Optional[float] = None):
     return img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
 
 
+# How far fit_poster's blurred backdrop is blended toward black (0 leaves it
+# as is, 1 makes it black).
+FIT_BACKDROP_DARKEN = 0.51
+
+
 def fit_poster(data: bytes, size=POSTER_SIZE) -> Optional[bytes]:
     """The whole image centred on a blurred, darkened copy of itself."""
     shot = _open(data, size)
@@ -114,7 +119,7 @@ def fit_poster(data: bytes, size=POSTER_SIZE) -> Optional[bytes]:
     try:
         shot = shot.convert('RGB')
         bg = ImageOps.fit(shot, size).filter(ImageFilter.GaussianBlur(40))
-        bg = Image.blend(bg, Image.new('RGB', size, 'black'), 0.35)
+        bg = Image.blend(bg, Image.new('RGB', size, 'black'), FIT_BACKDROP_DARKEN)
         # Scale the screenshot to the poster's width (or height, if it's
         # tall), enlarging small screenshots too, so it never sits as a
         # postage stamp.
