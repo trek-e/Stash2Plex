@@ -1722,6 +1722,8 @@ def handle_bulk_sync(mode: str, stash, libraries=None):
 
             job_data = extract_scene_metadata(scene)
             job_data['path'] = file_path
+            if scene.get('_plex_listing'):
+                job_data['plex_listing'] = scene['_plex_listing']
 
             result = queue_manager.try_enqueue(int(scene_id), "metadata", job_data)
             if result.enqueued:
@@ -1794,7 +1796,27 @@ def _plex_first_scenes(stash, libraries=None) -> list:
         log_error(f"Could not list Plex's files or find them in Stash: {e}")
         return []
     _prime_match_cache(result)
+    _note_plex_listing(result)
     return result.scenes
+
+
+def _note_plex_listing(result) -> None:
+    """Note on each scene which of the listed libraries hold its file.
+
+    The worker skips the listed libraries that don't, instead of searching
+    each of them for a file the listing just showed isn't there. Libraries
+    that weren't listed are still searched.
+    """
+    listed = list(result.libraries or [])
+    if not listed:
+        return
+    for scene in result.scenes:
+        files = scene.get('files') or []
+        path = files[0].get('path') if files else None
+        if not path:
+            continue
+        holding = sorted({entry.library for entry in result.plex_files.get(path) or []})
+        scene['_plex_listing'] = {'libraries': listed, 'holding': holding}
 
 
 def _prime_match_cache(result) -> None:
