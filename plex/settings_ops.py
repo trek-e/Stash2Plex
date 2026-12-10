@@ -27,6 +27,7 @@ CHOICES = {
     'reconcile_interval': ['never', 'hourly', 'daily', 'weekly'],
     'reconcile_scope': ['all', '24h', '7days'],
     'poster_style': ['fit', 'crop'],
+    'performer_photos': ['auto', 'stash-box', 'off'],
 }
 
 _PLEX_HEADERS = {'Accept': 'application/json', 'X-Plex-Product': 'Stash2Plex'}
