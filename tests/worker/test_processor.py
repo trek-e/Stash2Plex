@@ -1386,7 +1386,7 @@ class TestWebpConvertedToJpeg:
     @staticmethod
     def _image(fmt, mode='RGB'):
         from io import BytesIO
-        from PIL import Image
+        Image = pytest.importorskip('PIL.Image')
         out = BytesIO()
         Image.new(mode, (30, 20), (200, 10, 10, 128) if mode == 'RGBA' else (200, 10, 10)).save(out, format=fmt)
         return out.getvalue()
@@ -1401,7 +1401,7 @@ class TestWebpConvertedToJpeg:
     def test_to_jpeg_without_pillow(self, monkeypatch):
         import builtins
         from worker.processor import to_jpeg
-        webp = self._image('WEBP')
+        webp = b'RIFF\x00\x00\x00\x00WEBPVP8 '  # to_jpeg gives up before reading it
         real_import = builtins.__import__
 
         def no_pil(name, *args, **kwargs):
@@ -1423,6 +1423,60 @@ class TestWebpConvertedToJpeg:
         assert len(sent) == 1 and image_kind(sent[0]) == 'jpeg'
         result.add_success.assert_called_once_with('background')
 
+    def _upload_without_pillow(self, monkeypatch, data, worker=None):
+        import builtins
+        from worker.processor import SyncWorker
+        real_import = builtins.__import__
+
+        def no_pil(name, *args, **kwargs):
+            if name == 'PIL' or name.startswith('PIL.'):
+                raise ImportError(name)
+            return real_import(name, *args, **kwargs)
+        if worker is None:
+            worker = SyncWorker.__new__(SyncWorker)
+            worker.config = MagicMock(stash_url=None)
+        worker._fetch_stash_image = MagicMock(return_value=data)
+        sent = []
+        upload = MagicMock(side_effect=lambda filepath: sent.append(open(filepath, 'rb').read()))
+        with monkeypatch.context() as m:
+            m.setattr(builtins, '__import__', no_pil)
+            worker._upload_image(MagicMock(), 'http://stash/x', upload, 'background', MagicMock(), False)
+        return worker, sent
+
+    def test_without_pillow_webp_is_uploaded_as_is_with_one_warning(self, monkeypatch):
+        webp = b'RIFF\x00\x00\x00\x00WEBPVP8 data'
+        with patch('worker.processor.log_warn') as warn:
+            worker, sent = self._upload_without_pillow(monkeypatch, webp)
+            self._upload_without_pillow(monkeypatch, webp, worker)
+        assert sent == [webp]
+        assert warn.call_count == 1 and 'Pillow' in warn.call_args.args[0]
+
+    def test_unreadable_image_is_warned_about(self):
+        from worker.processor import SyncWorker
+        pytest.importorskip('PIL')
+        worker = SyncWorker.__new__(SyncWorker)
+        worker.config = MagicMock(stash_url=None)
+        worker._fetch_stash_image = MagicMock(return_value=b'RIFF\x00\x00\x00\x00WEBPgarbage')
+        with patch('worker.processor.log_warn') as warn:
+            worker._upload_image(MagicMock(), 'http://stash/x', MagicMock(), 'poster', MagicMock(), False)
+        assert 'Could not convert poster from webp' in warn.call_args.args[0]
+
+    @pytest.mark.parametrize('fmt', ['TIFF', 'AVIF'])
+    def test_tiff_and_avif_are_converted(self, fmt):
+        from worker.processor import SyncWorker, image_kind
+        Image = pytest.importorskip('PIL.Image')
+        if fmt == 'AVIF' and 'AVIF' not in Image.SAVE:
+            pytest.skip('this Pillow has no AVIF support')
+        data = self._image(fmt)
+        assert image_kind(data) == fmt.lower()
+        worker = SyncWorker.__new__(SyncWorker)
+        worker.config = MagicMock(stash_url=None)
+        worker._fetch_stash_image = MagicMock(return_value=data)
+        sent = []
+        upload = MagicMock(side_effect=lambda filepath: sent.append(open(filepath, 'rb').read()))
+        worker._upload_image(MagicMock(), 'http://stash/x', upload, 'poster', MagicMock(), False)
+        assert len(sent) == 1 and image_kind(sent[0]) == 'jpeg'
+
     def test_upload_keeps_jpeg_and_png_as_they_are(self):
         from worker.processor import SyncWorker
         for fmt in ('JPEG', 'PNG'):
@@ -1443,6 +1497,11 @@ class TestImageHelpers:
         (b'RIFF\x00\x00\x00\x00WEBPVP8 ', 'webp'),
         (b'GIF89a...', 'gif'),
         (b'\x00\x00\x00\x20ftypisom', None),
+        (b'\x00\x00\x00\x1cftypavif', 'avif'),
+        (b'\x00\x00\x00\x18ftypheic', 'heif'),
+        (b'\x00\x00\x00\x18ftypmif1', 'heif'),
+        (b'II*\x00....', 'tiff'),
+        (b'MM\x00*....', 'tiff'),
         (b'<!DOCTYPE html><html>', None),
         (b'', None),
     ])

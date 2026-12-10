@@ -135,12 +135,29 @@ def image_kind(data: bytes) -> Optional[str]:
         return 'gif'
     if data.startswith(b'BM'):
         return 'bmp'
+    if data[:4] in (b'II*\x00', b'MM\x00*'):
+        return 'tiff'
+    # AVIF and HEIF share MP4's container; the brand after 'ftyp' tells them apart.
+    if data[4:8] == b'ftyp':
+        brand = data[8:12]
+        if brand in (b'avif', b'avis'):
+            return 'avif'
+        if brand in (b'heic', b'heix', b'hevc', b'hevx', b'heim', b'heis', b'mif1', b'msf1'):
+            return 'heif'
     return None
 
 
 # Formats every part of Plex reads; its UltraBlurProcessor can't decode WebP
 # ("Failed to decode image data"), and Stash keeps scraped covers as WebP.
 _PLEX_SAFE_IMAGE_KINDS = ('jpeg', 'png')
+
+
+def pillow_available() -> bool:
+    try:
+        import PIL  # noqa: F401
+        return True
+    except ImportError:
+        return False
 
 
 def to_jpeg(data: bytes) -> Optional[bytes]:
@@ -1953,9 +1970,16 @@ class SyncWorker:
                     if converted:
                         log_debug(f"Converted {field_name} from {kind} to JPEG for Plex")
                         image_data = converted
+                    elif not pillow_available():
+                        # Once per run: without Pillow every such image is affected.
+                        if not getattr(self, '_warned_no_pillow_convert', False):
+                            log_warn(f"Pillow isn't installed, so {kind} images go to Plex as they are and "
+                                     f"Plex may fail to read them ('Failed to decode image data'). "
+                                     f"Task runs install it; to add it now: pip install Pillow")
+                            self._warned_no_pillow_convert = True
                     else:
-                        log_debug(f"Uploading {field_name} as {kind} (Pillow unavailable or can't read it); "
-                                  f"Plex may log 'Failed to decode image data' for it")
+                        log_warn(f" Could not convert {field_name} from {kind} to JPEG; uploading it as it is, "
+                                 f"and Plex may fail to read it")
                 import tempfile
                 import os
                 with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as f:
