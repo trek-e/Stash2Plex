@@ -94,6 +94,17 @@
     performer_photos: ['auto', 'stash-box', 'off'],
   };
 
+  // The plugin's defaults for settings that others depend on, used only when
+  // the plugin can't be asked for its own (so an unsaved switch that is on by
+  // default doesn't show as off and grey out the settings under it).
+  var FALLBACK_DEFAULTS = {
+    enabled: true, sync_master: true, sync_studio: true, sync_summary: true, sync_tagline: true,
+    sync_date: true, sync_performers: true, sync_tags: true, sync_poster: true,
+    sync_background: true, sync_collection: true, collection_details: true,
+    collection_network: false, preserve_plex_edits: false, strict_matching: true,
+    poster_style: 'fit', poster_backdrop_visibility: 25, performer_photos: 'auto',
+  };
+
   // ---------------------------------------------------------------------------
   // Talking to Stash, the plugin and plex.tv
   // ---------------------------------------------------------------------------
@@ -321,11 +332,16 @@
     });
   }
 
+  // Reads a number the way the plugin does: '30%' and ' 30 ' are 30.
+  function sliderNumber(value, spec) {
+    var n = typeof value === 'number' ? value : Number(String(value == null ? '' : value).trim().replace(/%+$/, ''));
+    if (value == null || value === '' || typeof value === 'boolean' || isNaN(n)) return spec.fallback;
+    return Math.round(Math.min(spec.max, Math.max(spec.min, n)));
+  }
+
   function Slider(props) {
     var spec = props.spec;
-    var n = Number(props.value);
-    if (props.value == null || props.value === '' || isNaN(n)) n = spec.fallback;
-    n = Math.min(spec.max, Math.max(spec.min, n));
+    var n = sliderNumber(props.value, spec);
     return h('div', { className: 's2p-slider' },
       h('input', {
         type: 'range', className: 'custom-range', id: props.id, min: spec.min, max: spec.max,
@@ -639,7 +655,8 @@
     function value(name) {
       if (Object.prototype.hasOwnProperty.call(draft, name)) return draft[name];
       if (saved[name] !== undefined && saved[name] !== null) return saved[name];
-      return defaults[name];
+      if (Object.prototype.hasOwnProperty.call(defaults, name)) return defaults[name];
+      return FALLBACK_DEFAULTS[name];
     }
     function set(name, v) {
       draftState[1](function (d) { var n = Object.assign({}, d); n[name] = v; return n; });
@@ -651,8 +668,12 @@
       var v = value(parent);
       var off;
       if (typeof dep === 'object') {
-        if (v == null || String(v).trim() === '') v = dep.unset;
-        off = String(v).trim().toLowerCase() !== dep.value;
+        // The plugin reads a value it doesn't know (a typo) as the default,
+        // so it does here too.
+        var s = v == null ? '' : String(v).trim().toLowerCase();
+        var known = choices[parent];
+        if (!s || (known && known.indexOf(s) < 0)) s = dep.unset;
+        off = s !== dep.value;
       } else {
         off = !v;
       }
