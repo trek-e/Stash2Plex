@@ -30,19 +30,27 @@ TPDB = {'endpoint': 'https://theporndb.net/graphql', 'api_key': 'k2', 'name': 'T
 
 
 class FakeServer:
-    """Plex's photo transcoder: shows the addresses in `showable`."""
+    """Plex: its photo transcoder shows the addresses in `showable`; its
+    libraries' performer lists hold `known` (name -> photo address)."""
 
-    def __init__(self, showable=()):
+    def __init__(self, showable=(), known=None):
         self.showable = set(showable)
+        self.known = known or {}
         self.checked = []
+        self.queries = []
         self._session = MagicMock()
         self._session.get.side_effect = self._get
 
     def url(self, path, includeToken=False):
+        assert includeToken is False, 'the token must not be in the address'
         return 'http://plex:32400' + path
 
-    def _get(self, url, timeout=None):
+    def _headers(self):
+        return {'X-Plex-Token': 'secret-token'}
+
+    def _get(self, url, headers=None, timeout=None):
         from urllib.parse import parse_qs, urlsplit
+        assert headers == {'X-Plex-Token': 'secret-token'}
         target = parse_qs(urlsplit(url).query)['url'][0]
         self.checked.append(target)
         resp = MagicMock()
@@ -50,6 +58,20 @@ class FakeServer:
         resp.status_code = 200 if ok else 404
         resp.headers = {'Content-Type': 'image/jpeg' if ok else 'text/html'}
         return resp
+
+    def query(self, path):
+        import xml.etree.ElementTree as ET
+        self.queries.append(path)
+        root = ET.Element('MediaContainer')
+        if path == '/library/sections':
+            ET.SubElement(root, 'Directory', key='92', type='movie')
+            ET.SubElement(root, 'Directory', key='5', type='artist')
+        elif path == '/library/sections/92/actor':
+            for name, thumb in self.known.items():
+                ET.SubElement(root, 'Directory', title=name, thumb=thumb)
+        else:
+            raise AssertionError(path)
+        return root
 
 
 class Poster:
@@ -129,12 +151,22 @@ class TestPlexCanShow:
         assert photos.plex_can_show(server, 'http://192.168.1.10:9999/p.jpg') is False
         assert server.checked == ['https://cdn/a.jpg', 'http://192.168.1.10:9999/p.jpg']
 
-    def test_a_failed_check_is_not_remembered(self):
+    def test_a_failed_check_is_unknown_and_not_remembered(self):
         server = FakeServer()
-        server._session.get.side_effect = OSError('Plex is down')
+        server._session.get.side_effect = OSError('http://plex:32400/photo?X-Plex-Token=secret-token refused')
         photos = make(stash([]))
-        assert photos.plex_can_show(server, 'https://cdn/a.jpg') is False
+        with pytest.MonkeyPatch.context() as m:
+            logged = []
+            m.setattr(pp, 'log_debug', lambda msg: logged.append(msg))
+            assert photos.plex_can_show(server, 'https://cdn/a.jpg') is None
         assert 'https://cdn/a.jpg' not in photos._cache['showable']
+        assert logged and not any('secret-token' in m for m in logged)
+
+    def test_a_plex_server_error_is_unknown(self):
+        server = FakeServer()
+        resp = MagicMock(status_code=503, headers={})
+        server._session.get.side_effect = lambda url, headers=None, timeout=None: resp
+        assert make(stash([])).plex_can_show(server, 'https://cdn/a.jpg') is None
 
     def test_no_address(self):
         assert make(stash([])).plex_can_show(FakeServer(), None) is False
@@ -237,7 +269,19 @@ class TestChoose:
         first = plex_item(server, rating_key=1)
         url = photos.choose(first, 1, ['Jane Doe'], {}, IDENT)['Jane Doe']
         second = plex_item(server, rating_key=2)
-        # Plex shows the first scene's copy, so the second scene reuses it.
+        # Plex already holds the first scene's copy for her, and can show
+        # it: the second scene keeps it (and sends it back with the names).
+        current = {}
+        assert photos.choose(second, 2, ['Jane Doe'], current, IDENT) == {}
+        assert current == {'jane doe': url}
+        second.uploadPoster.assert_not_called()
+
+    def test_an_assigned_photo_is_reused_for_a_performer_without_one(self):
+        server = FakeServer()
+        photos = make(stash([performer()]))
+        url = photos.choose(plex_item(server, rating_key=1), 1, ['Jane Doe'], {}, IDENT)['Jane Doe']
+        photos._server_photos = {}  # as if Plex's lists didn't have her
+        second = plex_item(server, rating_key=2)
         assert photos.choose(second, 2, ['Jane Doe'], {}, IDENT) == {'Jane Doe': url}
         second.uploadPoster.assert_not_called()
 
@@ -249,18 +293,93 @@ class TestChoose:
         photos.choose(plex_item(server), 1, ['Jane Doe'], {}, IDENT)
         assert photos.choose(plex_item(server), 1, ['Jane Doe'], {'jane doe': 'https://cdn/v.jpg'}, IDENT) == {}
 
-    def test_an_unreachable_stash_box_is_skipped_for_the_rest_of_the_run(self):
+    def test_a_site_failing_repeatedly_is_skipped_for_the_rest_of_the_run(self):
         calls = []
 
         def post(url, payload, headers, timeout):
             calls.append(url)
             raise OSError('timed out')
-        a = performer('1', 'A', links=[(STASHDB['endpoint'], 's-1')])
-        b = performer('2', 'B', links=[(STASHDB['endpoint'], 's-2')])
-        photos = make(stash([a, b]), post, mode='stash-box')
-        assert photos.choose(plex_item(FakeServer()), 1, ['A', 'B'], {}, IDENT) == {}
-        assert calls == [STASHDB['endpoint']]
+        ps = [performer(str(i), f'P{i}', links=[(STASHDB['endpoint'], f's-{i}')]) for i in range(5)]
+        photos = make(stash(ps), post, mode='stash-box')
+        assert photos.choose(plex_item(FakeServer()), 1, [p['name'] for p in ps], {}, IDENT) == {}
+        assert calls == [STASHDB['endpoint']] * pp.SITE_FAILURE_LIMIT
         assert photos._cache['stashbox'] == {}  # a failure is not remembered
+
+    def test_one_slow_answer_does_not_make_the_site_skipped(self):
+        answers = [OSError('timed out'), None, None]
+
+        def post(url, payload, headers, timeout):
+            a = answers.pop(0)
+            if a:
+                raise a
+            return {'data': {'findPerformer': {'images': [{'url': 'https://cdn/' + payload['variables']['id']}]}}}
+        ps = [performer(str(i), f'P{i}', links=[(STASHDB['endpoint'], f's-{i}')]) for i in range(3)]
+        server = FakeServer({'https://cdn/s-1', 'https://cdn/s-2'})
+        chosen = make(stash(ps), post, mode='stash-box').choose(plex_item(server), 1, ['P0', 'P1', 'P2'], {}, IDENT)
+        assert chosen == {'P1': 'https://cdn/s-1', 'P2': 'https://cdn/s-2'}
+
+    def test_no_upload_when_a_linked_site_did_not_answer(self):
+        def post(url, payload, headers, timeout):
+            raise OSError('timed out')
+        item = plex_item(FakeServer())
+        p = performer(links=[(STASHDB['endpoint'], 's-1')])
+        photos = make(stash([p]), post)
+        assert photos.choose(item, 1, ['Jane Doe'], {}, IDENT) == {}
+        item.uploadPoster.assert_not_called()
+        assert photos._cache['assigned'] == {}
+
+    def test_no_upload_when_stash_box_list_could_not_be_read(self):
+        def gql(query, variables):
+            if 'stashBoxes' in query:
+                raise OSError('Stash busy')
+            return {'findScene': {'performers': [performer(links=[(STASHDB['endpoint'], 's-1')])]}}
+        item = plex_item(FakeServer())
+        assert make(gql).choose(item, 1, ['Jane Doe'], {}, IDENT) == {}
+        item.uploadPoster.assert_not_called()
+
+    def test_no_upload_when_plex_could_not_check_the_site_photo(self):
+        server = FakeServer()
+        real = server._get
+
+        def get(url, headers=None, timeout=None):
+            if 'cdn.stashdb' in url:
+                raise OSError('timed out')
+            return real(url, headers=headers, timeout=timeout)
+        server._session.get.side_effect = get
+        p = performer(links=[(STASHDB['endpoint'], 's-1')])
+        post = box_answers({(STASHDB['endpoint'], 's-1'): 'https://cdn.stashdb/v.jpg'})
+        item = plex_item(server)
+        assert make(stash([p]), post).choose(item, 1, ['Jane Doe'], {}, IDENT) == {}
+        item.uploadPoster.assert_not_called()
+
+    def test_a_performer_plex_cant_check_is_left_alone(self):
+        server = FakeServer()
+        server._session.get.side_effect = OSError('Plex is down')
+        gql = stash([performer()])
+        assert make(gql).choose(plex_item(server), 1, ['Jane Doe'], {'jane doe': 'https://x/v.jpg'}, IDENT) == {}
+        assert not any('findScene' in q for q in gql.calls)
+
+    def test_photo_held_elsewhere_in_plex_is_kept_and_reported(self):
+        server = FakeServer({'https://cdn/v.jpg'}, known={'Jane Doe': 'https://cdn/v.jpg'})
+        gql = stash([performer()])
+        current = {}
+        assert make(gql).choose(plex_item(server), 1, ['Jane Doe'], current, IDENT) == {}
+        assert current == {'jane doe': 'https://cdn/v.jpg'}  # so it is sent back
+        assert not any('findScene' in q for q in gql.calls)
+
+    def test_broken_photo_held_elsewhere_is_replaced(self):
+        server = FakeServer({'https://cdn/v.jpg'}, known={'Jane Doe': 'http://192.168.1.10:9999/p/1'})
+        p = performer(links=[(STASHDB['endpoint'], 's-1')])
+        post = box_answers({(STASHDB['endpoint'], 's-1'): 'https://cdn/v.jpg'})
+        chosen = make(stash([p]), post).choose(plex_item(server), 1, ['Jane Doe'], {}, IDENT)
+        assert chosen == {'Jane Doe': 'https://cdn/v.jpg'}
+
+    def test_performer_lists_are_read_once_per_run(self):
+        server = FakeServer({'https://cdn/a.jpg'}, known={'A': 'https://cdn/a.jpg'})
+        photos = make(stash([]))
+        photos.choose(plex_item(server), 1, ['A'], {}, IDENT)
+        photos.choose(plex_item(server), 2, ['A'], {}, IDENT)
+        assert server.queries == ['/library/sections', '/library/sections/92/actor']
 
     def test_a_refused_key_is_skipped_for_the_rest_of_the_run(self):
         calls = []
@@ -272,6 +391,29 @@ class TestChoose:
         b = performer('2', 'B', links=[(STASHDB['endpoint'], 's-2')])
         make(stash([a, b]), post, mode='stash-box').choose(plex_item(FakeServer()), 1, ['A', 'B'], {}, IDENT)
         assert calls == [STASHDB['endpoint']]
+
+    def test_a_failed_swap_back_is_retried(self):
+        scene_poster = Poster('upload://posters/scene', True)
+        item = plex_item(FakeServer(), [scene_poster])
+        item.setPoster.side_effect = [OSError('timed out'), None]
+        assert make(stash([performer()])).choose(item, 1, ['Jane Doe'], {}, IDENT)
+        assert item.setPoster.call_count == 2
+
+    def test_a_performer_photo_left_as_the_scene_poster_is_repaired(self, tmp_path):
+        photo = prepare_photo(jpeg())
+        ref = 'upload://posters/' + hashlib.sha1(photo).hexdigest()
+        # A run where the swap back failed twice: the upload is remembered.
+        first = plex_item(FakeServer(), [Poster('upload://posters/scene', True)])
+        first.setPoster.side_effect = OSError('timed out')
+        with pytest.raises(OSError):
+            make(stash([performer()]), data_dir=str(tmp_path)).choose(first, 1, ['Jane Doe'], {}, IDENT)
+        # Next run: Plex now has the performer photo selected as the poster.
+        scene_poster = Poster('upload://posters/scene')
+        item = plex_item(FakeServer(), [scene_poster, Poster(ref, True)])
+        url = make(stash([performer()]), data_dir=str(tmp_path)).choose(item, 1, ['Jane Doe'], {}, IDENT)
+        item.setPoster.assert_called_once_with(scene_poster)
+        item.uploadPoster.assert_not_called()
+        assert url['Jane Doe'].endswith(hashlib.sha1(photo).hexdigest())
 
     def test_without_a_scene_id_nothing_is_looked_up(self):
         gql = stash([performer()])
@@ -307,9 +449,19 @@ class TestRemembering:
             plex_item(FakeServer()), 1, ['Jane Doe'], {}, IDENT)
         assert len(post2.calls) == 1
 
-    def test_a_damaged_file_starts_afresh(self, tmp_path):
-        (tmp_path / 'performer_photos.json').write_text('{not json')
+    @pytest.mark.parametrize('content', ['{not json', 'null', '[]', '"text"'])
+    def test_a_damaged_file_starts_afresh(self, tmp_path, content):
+        (tmp_path / 'performer_photos.json').write_text(content)
         assert make(stash([]), data_dir=str(tmp_path))._cache['assigned'] == {}
+
+    def test_wrongly_shaped_entries_are_dropped(self, tmp_path):
+        (tmp_path / 'performer_photos.json').write_text(json.dumps({
+            'showable': {'u': True, 'v': {'ok': True, 'at': 1000.0}},
+            'stashbox': [], 'assigned': {'1': 5, '2': 'https://x'}, 'uploads': ['a', 3]}))
+        photos = make(stash([]), data_dir=str(tmp_path))
+        assert photos._cache == {'showable': {'v': {'ok': True, 'at': 1000.0}}, 'stashbox': {},
+                                 'assigned': {'2': 'https://x'}, 'uploads': ['a']}
+        assert photos.plex_can_show(FakeServer(), 'v') is True
 
 
 # =============================================================================
@@ -375,6 +527,68 @@ class TestWorker:
         item.edit.assert_not_called()
         assert reload is False
 
+    def test_only_http_photos_are_sent_back(self, worker):
+        item = MagicMock()
+        item.actors = [actor('A', '/library/metadata/1/thumb/2'), actor('B', 'upload://x')]
+        with pytest.MonkeyPatch.context() as m:
+            seen = {}
+            m.setattr(worker, '_choose_performer_photos',
+                      lambda it, names, current: seen.update(current) or {})
+            sync(worker, item, ['A', 'B', 'C'])
+        assert seen == {}
+        assert not any(k.endswith('.thumb') for k in item.edit.call_args.kwargs)
+
+    def test_names_differing_only_in_case_are_the_same_performer(self, worker):
+        item = MagicMock()
+        item.actors = [actor('jane doe', 'https://cdn/j.jpg')]
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(worker, '_choose_performer_photos', lambda it, names, current: {})
+            reload, _ = sync(worker, item, ['Jane Doe', 'JANE DOE'])
+        item.edit.assert_not_called()
+        assert reload is False
+
+    def test_preserve_mode_keeps_the_list_and_fixes_photos(self, worker):
+        worker.config.preserve_plex_edits = True
+        item = MagicMock()
+        item.actors = [actor('Plex Name', 'http://192.168.1.10:9999/p/1'), actor('Other', 'https://cdn/o.jpg')]
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(worker, '_choose_performer_photos',
+                      lambda it, names, current: {'Plex Name': 'https://cdn/p.jpg'} if names == ['Plex Name', 'Other'] else {})
+            reload, result = sync(worker, item, ['Stash Name'])
+        edits = item.edit.call_args.kwargs
+        assert edits['actor[0].tag.tag'] == 'Plex Name' and edits['actor[0].tag.thumb'] == 'https://cdn/p.jpg'
+        assert edits['actor[1].tag.tag'] == 'Other' and edits['actor[1].tag.thumb'] == 'https://cdn/o.jpg'
+        assert 'actor[].tag.tag-' not in edits
+        assert reload is True and not result.has_warnings
+
+    def test_preserve_mode_with_nothing_to_fix_writes_nothing(self, worker):
+        worker.config.preserve_plex_edits = True
+        item = MagicMock()
+        item.actors = [actor('Plex Name', 'https://cdn/p.jpg')]
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(worker, '_choose_performer_photos', lambda it, names, current: {})
+            reload, _ = sync(worker, item, ['Stash Name'])
+        item.edit.assert_not_called()
+        assert reload is False
+
+    def test_performers_are_synced_after_the_poster(self, worker):
+        order = []
+        worker.config.sync_master = True
+        worker.config.sync_performers = True
+        worker.config.sync_poster = True
+        worker.config.sync_background = True
+        worker.config.sync_tags = False
+        worker.config.sync_collection = False
+        item = MagicMock()
+        item.thumb = None
+        item.art = None
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(worker, '_build_core_edits', lambda it, data: {})
+            m.setattr(worker, '_upload_image', lambda it, url, fn, field, *a, **k: order.append(field))
+            m.setattr(worker, '_sync_performers', lambda *a: order.append('performers') or False)
+            worker._update_metadata(item, {'performers': ['A'], 'poster_url': 'p', 'background_url': 'b'})
+        assert order == ['poster', 'background', 'performers']
+
     def test_a_photo_failure_never_stops_the_names(self, worker):
         item = MagicMock()
         item.actors = []
@@ -385,8 +599,24 @@ class TestWorker:
         assert item.edit.call_args.kwargs['actor[0].tag.tag'] == 'Jane Doe'
         assert reload is True
 
-    def test_off_never_builds_the_helper(self, worker):
+    def test_off_sends_back_photos_plex_holds_but_changes_none(self, worker):
         worker.config.performer_photos = 'off'
+        item = MagicMock()
+        item._server = FakeServer(known={'New One': 'https://cdn/n.jpg'})
+        current = {'kept': 'https://cdn/k.jpg'}
+        assert worker._choose_performer_photos(item, ['Kept', 'New One'], current) == {}
+        assert current == {'kept': 'https://cdn/k.jpg', 'new one': 'https://cdn/n.jpg'}
+        assert item._server.checked == []  # nothing checked or changed
+
+    def test_off_with_every_performer_known_asks_plex_nothing(self, worker):
+        worker.config.performer_photos = 'off'
+        item = MagicMock()
+        item._server = FakeServer()
+        assert worker._choose_performer_photos(item, ['Kept'], {'kept': 'https://cdn/k.jpg'}) == {}
+        assert item._server.queries == []
+
+    def test_an_unknown_mode_does_nothing(self, worker):
+        worker.config.performer_photos = MagicMock()
         assert worker._choose_performer_photos(MagicMock(), ['Jane Doe'], {}) == {}
         assert getattr(worker, '_performer_photos', None) is None
 

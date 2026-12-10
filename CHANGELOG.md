@@ -9,11 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Performer Photos**: Performers get a photo Plex can show. Plex refuses photo addresses on the local network, so photos pointing at Stash never appear. `performer_photos` (`auto` by default) uses the performer's photo from a linked stash-box site (StashDB, FansDB, JAVStash, ThePornDB...) when Plex can load it, and otherwise uploads the Stash photo into Plex. `stash-box` never uploads; `off` leaves photos alone. Photos Plex can already show are kept.
-
-### Fixed
-
-- **Performer Photos Kept**: Changing a scene's performers no longer clears the photos of the performers that stay.
+- **Performer Photos**: Performers get a photo Plex can show. Plex refuses photo addresses on the local network, so photos pointing at Stash never appear. `performer_photos` (`auto` by default) uses the performer's photo from a linked stash-box site (StashDB, FansDB, JAVStash, ThePornDB...) when Plex can load it, and otherwise uploads the Stash photo into Plex. `stash-box` never uploads; `off` leaves photos alone. Photos Plex can already show are kept, including ones set through other libraries: when the performer list is written, each performer goes with the photo Plex already holds for them.
+- **Performer Names Ignore Case**: A performer whose name differs only in capitals between Stash and Plex (which Plex treats as one performer) no longer makes the list be rewritten on every sync.
 
 ## [1.6.11] - 2026-05-09
 

@@ -464,12 +464,18 @@ has none, gets one Plex can:
    is stored as an extra poster of the scene being synced; the scene keeps its
    own poster. Plex then reads the photo from its own storage. If that scene is
    later removed from Plex, the photo goes with it, and the next sync of another
-   scene with the performer puts it back.
+   scene with the performer puts it back. The upload happens only when every
+   site the performer is linked to has answered; if a site or Plex doesn't
+   answer, the performer is tried again on a later sync.
 
 Before a photo is used, Plex is asked to load it, so an address Plex can't
 fetch is never stored. A photo Plex can already show is left alone, whoever
-set it. Plex keeps one photo per performer name across the whole server, so a
-photo set through one scene appears in every library.
+set it, including one set through another library: Plex keeps one photo per
+performer name across the whole server, so a photo set through one scene
+appears in every library.
+
+With `preserve_plex_edits` on, a scene's performer list in Plex is kept as it
+is, but the photos of the performers on it are still fixed.
 
 - **auto:** stash-box photo, or else upload the Stash photo.
 - **stash-box:** stash-box photos only; nothing is uploaded.
