@@ -146,3 +146,67 @@ def test_sync_library_list_items_are_not_split_on_commas():
          patch.object(Stash2Plex, 'handle_bulk_sync') as bulk:
         Stash2Plex.handle_library_sync(['Movies, Adult'], 'S')
     bulk.assert_called_once_with('all', 'S', libraries=['Movies, Adult'])
+
+
+def test_all_notes_which_listed_libraries_hold_each_file(tmp_path):
+    result = _result()
+    result.plex_files['/stash/A.mp4'].pop()  # only 'Scenes' holds it now
+    with patch.object(Stash2Plex, 'config', SimpleNamespace()), \
+         patch('reconciliation.plex_first.collect', return_value=result), \
+         patch('plex.cache.MatchCache', return_value=MagicMock()), \
+         patch.object(Stash2Plex, 'get_plugin_data_dir', return_value=str(tmp_path)):
+        scenes = Stash2Plex._fetch_scenes_for_sync('all', MagicMock())
+
+    assert scenes[0]['_plex_listing'] == {'libraries': ['Scenes', 'Other'], 'holding': ['Scenes']}
+    assert '_plex_listing' not in scenes[1]  # no file, nothing to note
+
+
+def test_bulk_sync_passes_the_listing_to_the_job(tmp_path):
+    listing = {'libraries': ['Scenes', 'Other'], 'holding': ['Scenes']}
+    scene = {'id': '7', 'title': 'T', 'files': [{'path': '/stash/A.mp4'}], '_plex_listing': listing}
+    plain = {'id': '8', 'title': 'U', 'files': [{'path': '/stash/B.mp4'}]}
+    qm = MagicMock()
+    qm.try_enqueue.return_value = SimpleNamespace(enqueued=True)
+    with patch.object(Stash2Plex, '_fetch_scenes_for_sync', return_value=[scene, plain]), \
+         patch.object(Stash2Plex, 'queue_manager', qm), \
+         patch.object(Stash2Plex, 'get_plugin_data_dir', return_value=str(tmp_path)), \
+         patch.object(Stash2Plex, 'load_sync_timestamps', return_value={}):
+        Stash2Plex.handle_bulk_sync('all', MagicMock())
+
+    jobs = {c.args[0]: c.args[2] for c in qm.try_enqueue.call_args_list}
+    assert jobs[7]['plex_listing'] == listing
+    assert jobs[7]['path'] == '/stash/A.mp4'
+    assert 'plex_listing' not in jobs[8]
+    assert '_plex_listing' not in jobs[7]
+
+
+class _Section:
+    def __init__(self, title):
+        self.title = title
+
+
+def _titles(sections):
+    return [s.title for s in sections]
+
+
+def test_worker_skips_listed_libraries_without_the_file():
+    from worker.processor import SyncWorker
+    sections = [_Section('Scenes'), _Section('Other'), _Section('Extra')]
+    data = {'plex_listing': {'libraries': ['scenes', 'Other'], 'holding': ['SCENES']}}
+    # 'Other' was listed and doesn't hold it; 'Extra' wasn't listed, so it stays.
+    assert _titles(SyncWorker._sections_to_search(sections, data)) == ['Scenes', 'Extra']
+
+
+def test_worker_searches_everything_without_a_listing():
+    from worker.processor import SyncWorker
+    sections = [_Section('Scenes'), _Section('Other')]
+    for data in ({}, {'plex_listing': None}, {'plex_listing': 'junk'},
+                 {'plex_listing': {'libraries': [], 'holding': []}}, None):
+        assert _titles(SyncWorker._sections_to_search(sections, data)) == ['Scenes', 'Other']
+
+
+def test_worker_keeps_all_libraries_rather_than_none():
+    from worker.processor import SyncWorker
+    sections = [_Section('Scenes'), _Section('Other')]
+    data = {'plex_listing': {'libraries': ['Scenes', 'Other'], 'holding': []}}
+    assert _titles(SyncWorker._sections_to_search(sections, data)) == ['Scenes', 'Other']
