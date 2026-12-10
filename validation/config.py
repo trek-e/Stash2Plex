@@ -364,15 +364,17 @@ class Stash2PlexConfig(BaseModel):
             return 25
         try:
             n = float(str(v).strip().rstrip('%')) if not isinstance(v, bool) else None
-        except ValueError:
+        except (ValueError, OverflowError):
             n = None
         if n is None or n != n:
             log_warn(f"poster_backdrop_visibility must be a number from 0 to 100, got {v!r}; using 25")
             return 25
-        clamped = min(100, max(0, round(n)))
-        if clamped != n:
+        if n < 0 or n > 100:
+            # Clamped before rounding, so infinity is fine too.
+            clamped = 0 if n < 0 else 100
             log_warn(f"poster_backdrop_visibility must be from 0 to 100, got {v!r}; using {clamped}")
-        return clamped
+            return clamped
+        return int(round(n))
 
     @field_validator(
         'strict_matching', 'preserve_plex_edits',

@@ -1235,11 +1235,21 @@ class TestSettings:
     def test_poster_backdrop_visibility(self, raw, expected):
         assert self._config(poster_backdrop_visibility=raw).poster_backdrop_visibility == expected
 
-    @pytest.mark.parametrize('raw, expected', [(-5, 0), (250, 100), ('lots', 25), (True, 25)])
+    @pytest.mark.parametrize('raw, expected', [
+        (-5, 0), (250, 100), ('lots', 25), (True, 25), (float('inf'), 100), ('-inf', 0),
+        ('1e999', 100), (10 ** 400, 100), (float('nan'), 25),
+    ])
     def test_bad_poster_backdrop_visibility_is_warned_and_fixed(self, raw, expected):
         with patch('validation.config.log_warn') as warn:
             assert self._config(poster_backdrop_visibility=raw).poster_backdrop_visibility == expected
         assert warn.called
+
+    @pytest.mark.parametrize('raw, expected', [(33.6, 34), (12.4, 12), (0.4, 0), (99.5, 100), (-0.0, 0)])
+    def test_rounding_an_in_range_value_is_not_warned_about(self, raw, expected):
+        with patch('validation.config.log_warn') as warn:
+            value = self._config(poster_backdrop_visibility=raw).poster_backdrop_visibility
+        assert value == expected and isinstance(value, int)
+        warn.assert_not_called()
 
     @pytest.mark.parametrize('field', ['collection_network', 'collection_details',
                                        'collection_text_posters', 'collection_sort_ignore_prefix'])
