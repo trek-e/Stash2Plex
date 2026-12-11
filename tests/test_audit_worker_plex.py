@@ -346,7 +346,7 @@ class TestM16PreservePlexEdits:
         worker.config.preserve_plex_edits = True
         item = _base_plex_item()  # actors=[], genres=[], collections=[], thumb=None, art=None
 
-        with patch.object(worker, '_fetch_stash_image', return_value=b'imgbytes'):
+        with patch.object(worker, '_fetch_stash_image', return_value=b'\xff\xd8\xffimgbytes'):
             worker._update_metadata(item, {
                 'performers': ['New Actor'],
                 'tags': ['New Tag'],

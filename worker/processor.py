@@ -107,6 +107,94 @@ def redact_url_credentials(url: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment))
 
 
+def is_stash_scene_preview_url(url: Optional[str]) -> bool:
+    """True for Stash's /scene/<id>/preview URL: the scene's preview video.
+
+    Jobs queued before the background fix carry it as background_url.
+    """
+    import re
+    from urllib.parse import urlsplit
+
+    if not url or not isinstance(url, str):
+        return False
+    return bool(re.search(r'/scene/[^/]+/preview/?$', urlsplit(url).path))
+
+
+def image_kind(data: bytes) -> Optional[str]:
+    """The image format the bytes start with, or None if they aren't an image
+    Plex can decode (a video, an HTML error page, ...)."""
+    if not data:
+        return None
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'jpeg'
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'png'
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'webp'
+    if data.startswith((b'GIF87a', b'GIF89a')):
+        return 'gif'
+    if data.startswith(b'BM'):
+        return 'bmp'
+    if data[:4] in (b'II*\x00', b'MM\x00*'):
+        return 'tiff'
+    # AVIF and HEIF share MP4's container; the brand after 'ftyp' tells them apart.
+    if data[4:8] == b'ftyp':
+        brand = data[8:12]
+        if brand in (b'avif', b'avis'):
+            return 'avif'
+        if brand in (b'heic', b'heix', b'hevc', b'hevx', b'heim', b'heis', b'mif1', b'msf1'):
+            return 'heif'
+    return None
+
+
+# Formats every part of Plex reads; its UltraBlurProcessor can't decode WebP
+# ("Failed to decode image data"), and Stash keeps scraped covers as WebP.
+_PLEX_SAFE_IMAGE_KINDS = ('jpeg', 'png')
+
+
+def pillow_available() -> bool:
+    try:
+        import PIL  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def to_jpeg(data: bytes) -> Optional[bytes]:
+    """Re-encode an image as JPEG, or None if Pillow is missing or can't read it."""
+    try:
+        from io import BytesIO
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(BytesIO(data)) as img:
+            img.seek(0)
+            if img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
+                rgba = img.convert('RGBA')
+                flat = Image.new('RGB', rgba.size, (0, 0, 0))
+                flat.paste(rgba, mask=rgba.split()[-1])
+                img = flat
+            elif img.mode != 'RGB':
+                img = img.convert('RGB')
+            out = BytesIO()
+            img.save(out, format='JPEG', quality=92)
+            return out.getvalue()
+    except Exception:
+        return None
+
+
+def _describe_non_image(data: bytes) -> str:
+    if data[4:8] == b'ftyp':
+        return 'an MP4 video'
+    if data[:4] == b'\x1aE\xdf\xa3':
+        return 'a WebM/Matroska video'
+    head = data[:64].lstrip().lower()
+    if head.startswith((b'<!doctype', b'<html')):
+        return 'an HTML page'
+    return 'not a known image format'
+
+
 class TransientError(Exception):
     """Retry-able errors (network, timeout, 5xx)"""
     pass
@@ -1619,13 +1707,18 @@ class SyncWorker:
                 self._upload_image(
                     plex_item, data['poster_url'], plex_item.uploadPoster, 'poster', result, _dbg)
 
-        if getattr(self.config, 'sync_background', True) and data.get('background_url'):
+        background_url = data.get('background_url')
+        if is_stash_scene_preview_url(background_url):
+            # Queued before the background became the screenshot: the preview
+            # is a video, so use the screenshot (the poster) instead.
+            background_url = data.get('poster_url')
+        if getattr(self.config, 'sync_background', True) and background_url:
             has_art = isinstance(getattr(plex_item, 'art', None), str) and bool(plex_item.art)
             if self.config.preserve_plex_edits and has_art:
                 log_trace("Preserving existing Plex background (preserve_plex_edits=True)")
             else:
                 self._upload_image(
-                    plex_item, data['background_url'], plex_item.uploadArt, 'background', result, _dbg)
+                    plex_item, background_url, plex_item.uploadArt, 'background', result, _dbg)
 
         if getattr(self.config, 'sync_tags', True) and 'tags' in data:
             _needs_reload |= self._sync_tags(plex_item, data, result, _dbg, _pending_verifications)
@@ -1872,7 +1965,31 @@ class SyncWorker:
             if _dbg:
                 log_info(f"[DEBUG] Fetching {field_name} image from Stash")
             image_data = self._fetch_stash_image(url)
-            if image_data:
+            if image_data and not image_kind(image_data):
+                # Plex stores whatever it's given and then fails to decode it
+                # ("UltraBlurProcessor: Failed to decode image data").
+                stash_url = getattr(self.config, 'stash_url', None)
+                safe_url = redact_url_credentials(resolve_stash_asset_url(url, stash_url))
+                what = _describe_non_image(image_data)
+                log_warn(f" Not uploading {field_name}: Stash returned {what}, not an image (url={safe_url})")
+                result.add_warning(field_name, ValueError(f"Stash returned {what}, not an image"))
+            elif image_data:
+                kind = image_kind(image_data)
+                if kind not in _PLEX_SAFE_IMAGE_KINDS:
+                    converted = to_jpeg(image_data)
+                    if converted:
+                        log_debug(f"Converted {field_name} from {kind} to JPEG for Plex")
+                        image_data = converted
+                    elif not pillow_available():
+                        # Once per run: without Pillow every such image is affected.
+                        if not getattr(self, '_warned_no_pillow_convert', False):
+                            log_warn(f"Pillow isn't installed, so {kind} images go to Plex as they are and "
+                                     f"Plex may fail to read them ('Failed to decode image data'). "
+                                     f"Task runs install it; to add it now: pip install Pillow")
+                            self._warned_no_pillow_convert = True
+                    else:
+                        log_warn(f" Could not convert {field_name} from {kind} to JPEG; uploading it as it is, "
+                                 f"and Plex may fail to read it")
                 import tempfile
                 import os
                 with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as f:

@@ -397,7 +397,7 @@ Control which metadata fields sync from Stash to Plex. All toggles are **enabled
 | `sync_performers` | boolean | `true` | Sync performers as Plex actors |
 | `sync_tags` | boolean | `true` | Sync tags as Plex genres |
 | `sync_poster` | boolean | `true` | Sync poster image to Plex |
-| `sync_background` | boolean | `true` | Sync background/fanart image to Plex |
+| `sync_background` | boolean | `true` | Sync background/fanart image to Plex (the scene's screenshot) |
 | `sync_collection` | boolean | `true` | Add to Plex collection based on studio name |
 
 ### Toggle Behavior

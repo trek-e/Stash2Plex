@@ -54,10 +54,14 @@ def extract_scene_metadata(scene: dict[str, Any]) -> dict[str, Any]:
 
     paths = scene.get('paths', {})
     if isinstance(paths, dict) and paths:
+        # The screenshot is the scene's only still image in Stash, so it is
+        # the background as well as the poster (as the worker's deferred
+        # hydration does). paths.preview is the scene's preview video (MP4),
+        # not an image, and Stash answers 403 for it when previews haven't
+        # been generated.
         if paths.get('screenshot'):
             data['poster_url'] = paths['screenshot']
-        if paths.get('preview'):
-            data['background_url'] = paths['preview']
+            data['background_url'] = paths['screenshot']
 
     return data
 
