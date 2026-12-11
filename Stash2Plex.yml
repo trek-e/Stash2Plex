@@ -169,6 +169,10 @@ settings:
     displayName: "Sync Performers"
     description: "Sync performers as actors in Plex"
     type: BOOLEAN
+  performer_photos:
+    displayName: "Performer Photos"
+    description: "auto (default): give performers a photo Plex can show, from a linked stash-box site (StashDB, FansDB, JAVStash, ThePornDB) or else by uploading the Stash photo into Plex. stash-box: linked sites only. off: leave performer photos alone."
+    type: STRING
   sync_tags:
     displayName: "Sync Tags"
     description: "Sync tags as genres in Plex"

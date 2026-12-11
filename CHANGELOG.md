@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Your Collections Are Kept**: A sync takes a scene out only of collections the plugin makes: ones named with a collection prefix or after a Stash studio, or that it has dressed. Before, it took scenes out of every other collection, including ones made by hand in Plex.
 - **Empty Collections**: A collection the plugin dressed is deleted once a sync leaves it empty, unless it shows a summary, poster or sort title set in Plex.
 - **Preserve Plex Edits**: With `preserve_plex_edits` on, scenes still keep their collections, and those collections now get their summary and poster filled in too.
+### Added
+
+- **Performer Photos**: Performers get a photo Plex can show. Plex refuses photo addresses on the local network, so photos pointing at Stash never appear. `performer_photos` (`auto` by default) uses the performer's photo from a linked stash-box site (StashDB, FansDB, JAVStash, ThePornDB...) when Plex can load it, and otherwise uploads the Stash photo into Plex. `stash-box` never uploads; `off` leaves photos alone. Photos Plex can already show are kept, including ones set through other libraries: when the performer list is written, each performer goes with the photo Plex already holds for them.
+- **Performer Names Ignore Case**: A performer whose name differs only in capitals between Stash and Plex (which Plex treats as one performer) no longer makes the list be rewritten on every sync.
 
 ## [1.6.11] - 2026-05-09
 
