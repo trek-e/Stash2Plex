@@ -490,3 +490,30 @@ class TestL6CircuitBreakerStateProperty:
         cb.record_failure()
         assert cb._state == CircuitState.OPEN
         assert cb._opened_at > first_opened_at
+
+
+class TestPlexListingNarrowsSearch:
+    def test_only_libraries_holding_the_file_are_searched(self, worker):
+        sections = {name: MagicMock(title=name) for name in ('Scenes', 'Other', 'Extra')}
+        mock_client = MagicMock()
+        mock_client.server.library.section.side_effect = lambda name: sections[name]
+        worker._plex_client = mock_client
+        worker.config.plex_libraries = ['Scenes', 'Other', 'Extra']
+
+        searched = []
+
+        def fake_find(section, path, **kwargs):
+            searched.append(section.title)
+            return 'none', None, []
+
+        job = {'scene_id': 1, 'update_type': 'metadata', 'data': {
+            'path': '/media/a.mp4',
+            'plex_listing': {'libraries': ['Scenes', 'Other'], 'holding': ['Scenes']},
+        }}
+        with patch('plex.matcher.find_plex_items_with_confidence', side_effect=fake_find):
+            try:
+                worker._process_job(job)
+            except Exception:
+                pass  # nothing found; only the search matters here
+
+        assert searched == ['Scenes', 'Extra']

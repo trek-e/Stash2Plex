@@ -192,7 +192,7 @@ Or processing appears to stop mid-queue.
 
 1. **Use "Process Queue" task** - Run from Settings > Plugins > Stash2Plex > Process Queue. This runs in the foreground until the queue is empty with no timeout limits.
 2. **Wait** - Processing resumes automatically on the next hook trigger or task run.
-3. **Use smaller batches** - Run "Sync Recent Scenes" instead of "Sync All Scenes".
+3. **Use smaller batches** - Run "Sync Recent Scenes" instead of "Sync All Scenes". (Sync All covers every scene whose file is in your Plex libraries.)
 
 ---
 

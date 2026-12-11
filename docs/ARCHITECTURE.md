@@ -243,13 +243,14 @@ graph TB
 **Purpose:** Detect and resolve metadata gaps between Stash and Plex.
 
 **Key Files:**
-- `engine.py` - GapDetectionEngine orchestrator (Stash GQL → Plex matcher → gap detection → enqueue)
+- `engine.py` - GapDetectionEngine orchestrator (scenes → Plex metadata → gap detection → enqueue)
+- `plex_first.py` - Finds the Stash scenes for the files Plex lists (`plex/inventory.py`), for whole-library scopes
 - `detector.py` - Pure gap detection logic (empty metadata, stale syncs, missing items)
 - `scheduler.py` - ReconciliationScheduler (check-on-invocation pattern for auto-reconciliation)
 
 **Responsibilities:**
-- Fetch scenes from Stash via GQL with scope filtering (all, 24h, 7 days)
-- Connect to Plex and resolve file matches using matcher + caches
+- Whole-library scopes (all, missing metadata): list the files in the Plex libraries, page through Stash's scenes under those folders by ID for the matching paths, and take Plex's metadata from the listing (no per-scene Plex calls)
+- Date-limited scopes (24h, 7 days): fetch recent scenes from Stash and resolve file matches using matcher + caches
 - Detect three gap types: empty metadata, stale syncs, missing from Plex
 - Enqueue discovered gaps as standard sync jobs (with deduplication)
 - Schedule auto-reconciliation using persisted state file (`reconciliation_state.json`)
@@ -290,7 +291,7 @@ Before processing, multiple filters apply:
 
 ### 3. Metadata Fetch and Validation
 
-The hook payload contains minimal data, so full scene metadata is fetched via GraphQL. When processing multiple scenes (e.g., during "Sync All"), scene data is fetched in a single batch query rather than individual calls per scene, preventing Stash from killing the plugin due to timeout.
+The hook payload contains minimal data, so full scene metadata is fetched via GraphQL. When processing multiple scenes, scene data is fetched in batches rather than individual calls per scene. "Sync All" starts from the files in the Plex libraries: it pages through Stash's scenes under those folders for just IDs and paths, fetches full data only for the scenes Plex has (100 at a time), and records each one's Plex item in the match cache so the worker skips the search.
 
 Fields are extracted (title, details, date, studio, performers, tags, poster) and passed through Pydantic validation. Sanitizers clean text fields (removing control characters, normalizing quotes) and log at debug level to avoid false warning noise. The job is then enqueued with all required fields including path, poster_url, and background_url.
 

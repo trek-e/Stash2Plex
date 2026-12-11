@@ -112,7 +112,7 @@ def test_run_detects_empty_metadata_gaps(mock_stash, mock_config, tmp_data_dir, 
         mock_matcher.return_value = (MatchConfidence.HIGH, mock_plex_item, [mock_plex_item])
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         assert result.empty_metadata_count == 1
         assert result.scenes_checked == 1
@@ -139,7 +139,7 @@ def test_run_detects_stale_sync_gaps(mock_stash, mock_config, tmp_data_dir, samp
         MockPlexClient.return_value.connect.return_value = mock_plex_server
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         assert result.stale_sync_count == 1
         assert result.scenes_checked == 1
@@ -159,7 +159,7 @@ def test_run_detects_missing_gaps(mock_stash, mock_config, tmp_data_dir, sample_
         mock_matcher.side_effect = PlexNotFound("Not found")
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         assert result.missing_count == 1
         assert result.scenes_checked == 1
@@ -187,7 +187,7 @@ def test_run_enqueues_gaps_when_queue_provided(mock_stash, mock_config, tmp_data
         mock_matcher.side_effect = PlexNotFound("Not found")
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=mock_queue_manager)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Should detect 1 stale + 1 missing = 2 gaps
         assert result.stale_sync_count == 1
@@ -220,7 +220,7 @@ def test_run_deduplicates_against_existing_queue(mock_stash, mock_config, tmp_da
         )
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=mock_queue_manager)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Should detect gap but not enqueue
         assert result.stale_sync_count == 1
@@ -255,7 +255,7 @@ def test_run_requeues_empty_gap_when_previous_row_completed(mock_stash, mock_con
         mock_matcher.return_value = (MatchConfidence.HIGH, mock_plex_item, [mock_plex_item])
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=real_queue_manager)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         assert result.empty_metadata_count == 1
         assert result.enqueued_count == 1
@@ -292,7 +292,7 @@ def test_run_deduplicates_across_gap_types(mock_stash, mock_config, tmp_data_dir
         mock_matcher.return_value = (MatchConfidence.HIGH, mock_plex_item, [mock_plex_item])
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=real_queue_manager)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Scene appears in both stale_sync and empty_metadata gap lists, but
         # QueueManager._pending_scene_ids deduplicates within the run — only enqueued once
@@ -317,21 +317,42 @@ def test_run_scope_recent(mock_stash, mock_config, tmp_data_dir, sample_scenes, 
         assert 'created_at' in call_kwargs['f']
 
 
-def test_run_scope_all(mock_stash, mock_config, tmp_data_dir, sample_scenes, mock_plex_client):
-    """Test that scope='all' fetches all scenes."""
-    mock_stash.find_scenes.return_value = []
+def test_run_scope_all_starts_from_plex(mock_stash, mock_config, tmp_data_dir, sample_scenes):
+    """scope='all' starts from Plex's files, not from every scene in Stash,
+    and takes Plex's metadata from the listing instead of the matcher."""
+    from plex.inventory import PlexFile
+    from reconciliation.plex_first import PlexFirstResult
 
-    with patch('plex.client.PlexClient', return_value=mock_plex_client), \
-         patch('plex.cache.PlexCache'), \
-         patch('plex.cache.MatchCache'):
-
+    # Scene 1: its Plex item has no metadata (empty gap). Scene 2: has some.
+    listing = PlexFirstResult(
+        scenes=sample_scenes[:2],
+        plex_files={
+            '/media/scene1.mp4': [PlexFile('Movies', '/library/metadata/1', '/media/scene1.mp4', {})],
+            '/media/scene2.mp4': [PlexFile('Movies', '/library/metadata/2', '/media/scene2.mp4', {'studio': 'Studio B'})],
+        },
+        plex_file_count=2, not_in_stash=0, libraries=['Movies'],
+    )
+    with patch('reconciliation.plex_first.collect', return_value=listing) as collect, \
+         patch('plex.matcher.find_plex_items_with_confidence') as matcher:
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
         result = engine.run(scope="all")
 
-        # Verify find_scenes called without filter
-        assert mock_stash.find_scenes.called
-        call_kwargs = mock_stash.find_scenes.call_args[1]
-        assert 'f' not in call_kwargs or call_kwargs.get('f') is None
+    collect.assert_called_once()
+    assert collect.call_args.kwargs['unmatched_only'] is False
+    mock_stash.find_scenes.assert_not_called()
+    matcher.assert_not_called()
+    assert result.scenes_checked == 2
+    assert result.empty_metadata_count == 1
+    assert result.missing_count == 0
+
+
+def test_run_scope_all_reports_plex_errors(mock_stash, mock_config, tmp_data_dir):
+    """A failure listing Plex or searching Stash is recorded, not raised."""
+    with patch('reconciliation.plex_first.collect', side_effect=RuntimeError('Plex down')):
+        engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
+        result = engine.run(scope="all")
+    assert result.scenes_checked == 0
+    assert any('Plex down' in e for e in result.errors)
 
 
 def test_run_handles_plex_server_down(mock_stash, mock_config, tmp_data_dir, sample_scenes):
@@ -345,7 +366,7 @@ def test_run_handles_plex_server_down(mock_stash, mock_config, tmp_data_dir, sam
         type(mock_client).server = PropertyMock(side_effect=PlexServerDown("Server down"))
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Should return partial result with error, no crash
         assert result.scenes_checked == 1
@@ -368,7 +389,7 @@ def test_run_detection_only_without_queue(mock_stash, mock_config, tmp_data_dir,
          patch('sync_queue.operations.enqueue') as mock_enqueue:
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Should detect gap but not enqueue
         assert result.stale_sync_count == 1
@@ -391,7 +412,7 @@ def test_lighter_pre_check_uses_sync_timestamps_first(mock_stash, mock_config, t
          patch('plex.matcher.find_plex_items_with_confidence') as mock_matcher:
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Matcher is NOT called for up-to-date synced scenes (H3)
         mock_matcher.assert_not_called()
@@ -434,7 +455,7 @@ def test_scenes_without_files_skipped(mock_stash, mock_config, tmp_data_dir, moc
          patch('plex.cache.MatchCache'):
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Should complete without errors
         assert result.scenes_checked == 1
@@ -482,7 +503,7 @@ def test_enqueue_includes_previously_synced_scene_without_meaningful_metadata(mo
          patch('sync_queue.operations.get_queued_scene_ids', return_value=set()):
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=mock_queue_manager)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Gap is detected AND enqueued — the scene's prior sync history proves
         # it is past the identify race, so the metadata removal is deliberate.
@@ -523,7 +544,7 @@ def test_enqueue_skips_never_synced_scene_without_meaningful_metadata(mock_stash
         mock_matcher.side_effect = PlexNotFound("Not found")
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=mock_queue_manager)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Gap is detected (missing — never synced, no Plex match) but NOT
         # enqueued: quality gate still blocks never-synced scenes.
@@ -546,7 +567,7 @@ def test_reconcile_missing_disabled_skips_missing_detection(mock_stash, mock_con
         mock_matcher.side_effect = PlexNotFound("Not found")
 
         engine = GapDetectionEngine(mock_stash, mock_config, tmp_data_dir, queue_manager=None)
-        result = engine.run(scope="all")
+        result = engine.run(scope="recent")
 
         # Should NOT detect missing gaps even though matcher raises PlexNotFound
         assert result.missing_count == 0

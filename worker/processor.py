@@ -1321,6 +1321,27 @@ class SyncWorker:
             hydrated['background_url'] = screenshot
         return hydrated
 
+    @staticmethod
+    def _sections_to_search(sections, data):
+        """Leave out the libraries a Plex-first listing showed don't hold the file.
+
+        Sync All lists every file in the libraries it covers, so its jobs carry
+        ``plex_listing``: the libraries listed and the ones holding the file.
+        Searching the others would only look for a file that isn't there.
+        Libraries outside the listing are searched as usual, and if nothing
+        would be left the full list is kept.
+        """
+        listing = data.get('plex_listing') if isinstance(data, dict) else None
+        if not isinstance(listing, dict):
+            return sections
+        listed = {str(n).casefold() for n in listing.get('libraries') or []}
+        holding = {str(n).casefold() for n in listing.get('holding') or []}
+        if not listed:
+            return sections
+        kept = [s for s in sections
+                if s.title.casefold() not in listed or s.title.casefold() in holding]
+        return kept or sections
+
     def _process_job(self, job: dict) -> Optional[str]:
         """
         Process a sync job by updating Plex metadata.
@@ -1437,6 +1458,7 @@ class SyncWorker:
                 sections = client.server.library.sections()
                 log_info(f"Searching all {len(sections)} libraries (set plex_library to speed up)")
 
+            sections = self._sections_to_search(sections, data)
             if _dbg:
                 log_info(f"[DEBUG] Searching {len(sections)} section(s): {[s.title for s in sections]}")
             _mark('resolve_sections', _t)
