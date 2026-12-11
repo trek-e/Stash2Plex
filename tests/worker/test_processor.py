@@ -1380,6 +1380,11 @@ class TestBackgroundIsAnImage:
         assert {'poster', 'background'} <= {w.field_name for w in result.warnings}
 
 
+def _read_bytes(path):
+    with open(path, 'rb') as fh:
+        return fh.read()
+
+
 class TestWebpConvertedToJpeg:
     """Plex's UltraBlurProcessor can't decode WebP, so it's sent as JPEG."""
 
@@ -1417,7 +1422,7 @@ class TestWebpConvertedToJpeg:
         worker.config = MagicMock(stash_url=None)
         worker._fetch_stash_image = MagicMock(return_value=self._image('WEBP'))
         sent = []
-        upload = MagicMock(side_effect=lambda filepath: sent.append(open(filepath, 'rb').read()))
+        upload = MagicMock(side_effect=lambda filepath: sent.append(_read_bytes(filepath)))
         result = MagicMock()
         worker._upload_image(MagicMock(), 'http://stash/scene/1/screenshot', upload, 'background', result, False)
         assert len(sent) == 1 and image_kind(sent[0]) == 'jpeg'
@@ -1437,7 +1442,7 @@ class TestWebpConvertedToJpeg:
             worker.config = MagicMock(stash_url=None)
         worker._fetch_stash_image = MagicMock(return_value=data)
         sent = []
-        upload = MagicMock(side_effect=lambda filepath: sent.append(open(filepath, 'rb').read()))
+        upload = MagicMock(side_effect=lambda filepath: sent.append(_read_bytes(filepath)))
         with monkeypatch.context() as m:
             m.setattr(builtins, '__import__', no_pil)
             worker._upload_image(MagicMock(), 'http://stash/x', upload, 'background', MagicMock(), False)
@@ -1473,7 +1478,7 @@ class TestWebpConvertedToJpeg:
         worker.config = MagicMock(stash_url=None)
         worker._fetch_stash_image = MagicMock(return_value=data)
         sent = []
-        upload = MagicMock(side_effect=lambda filepath: sent.append(open(filepath, 'rb').read()))
+        upload = MagicMock(side_effect=lambda filepath: sent.append(_read_bytes(filepath)))
         worker._upload_image(MagicMock(), 'http://stash/x', upload, 'poster', MagicMock(), False)
         assert len(sent) == 1 and image_kind(sent[0]) == 'jpeg'
 
@@ -1485,7 +1490,7 @@ class TestWebpConvertedToJpeg:
             worker.config = MagicMock(stash_url=None)
             worker._fetch_stash_image = MagicMock(return_value=data)
             sent = []
-            upload = MagicMock(side_effect=lambda filepath: sent.append(open(filepath, 'rb').read()))
+            upload = MagicMock(side_effect=lambda filepath: sent.append(_read_bytes(filepath)))
             worker._upload_image(MagicMock(), 'http://stash/x', upload, 'poster', MagicMock(), False)
             assert sent == [data]
 
