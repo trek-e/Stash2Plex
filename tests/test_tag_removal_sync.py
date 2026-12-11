@@ -288,6 +288,9 @@ class TestStudioRemovalClearsCollection:
             'title': 'Test',
             'studio': None,  # studio removed in Stash — key present, empty
         }
+        # Only the plugin's own collections are taken off: Stash knows
+        # 'Old Studio' as a studio, so its collection is one of them.
+        worker._get_studio_collections()._studio_names['old studio'] = True
 
         result = worker._update_metadata(mock_plex_item, data)
 

@@ -12,3 +12,4 @@ coverage_html/
 htmlcov/
 site/
 .bg-shell/
+.optional_deps_failed

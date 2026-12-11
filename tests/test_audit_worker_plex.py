@@ -182,6 +182,9 @@ class TestH10TagRemovalAndDiff:
         item = _base_plex_item()
         item.collections = [_tag_obj('Old Studio')]
         result = PartialSyncResult()
+        # Only the plugin's own collections are taken off: Stash knows
+        # 'Old Studio' as a studio, so its collection is one of them.
+        worker._get_studio_collections()._studio_names['old studio'] = True
 
         needs_reload = worker._sync_collection(item, {'studio': 'New Studio'}, result)
 

@@ -169,7 +169,7 @@ Stash2Plex provides 10 tasks accessible from **Settings > Plugins > Stash2Plex**
 
 ### Field Sync Toggles
 
-Control which metadata fields sync from Stash to Plex. All enabled by default.
+Control which metadata fields sync from Stash to Plex. All `sync_*` settings are enabled by default.
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
@@ -183,6 +183,12 @@ Control which metadata fields sync from Stash to Plex. All enabled by default.
 | `sync_poster` | boolean | `true` | Sync poster image |
 | `sync_background` | boolean | `true` | Sync background/fanart image (the scene's screenshot) |
 | `sync_collection` | boolean | `true` | Add to collection by studio name |
+| `collection_site_prefix` | string | empty | Prefix for studio collections, e.g. `Site:` |
+| `collection_network` | boolean | `false` | Also add to a collection for the parent studio |
+| `collection_network_prefix` | string | empty | Prefix for network collections, e.g. `Network:` |
+| `collection_details` | boolean | `true` | Collection summary and logo poster from Stash |
+| `collection_text_posters` | boolean | `false` | Name poster for studios without a usable logo |
+| `collection_sort_ignore_prefix` | boolean | `false` | Sort prefixed collections by name alone |
 
 See [Configuration Reference](docs/config.md) for detailed documentation of all settings.
 

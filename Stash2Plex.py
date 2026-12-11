@@ -504,6 +504,86 @@ def extract_config_from_input(input_data: dict, existing_stash=None) -> dict:
     return config_dict
 
 
+# --- Optional dependencies: useful, never fatal ---
+# Pillow builds studio logo and name posters for collections. Without it,
+# collections keep Plex's own poster. It is installed only by task runs (never
+# by hooks, which must stay quick) and only when a setting needs it. A failed
+# install is retried once a day, not on every run, since each attempt can take
+# a while.
+_OPTIONAL_DEPS = [("PIL", "Pillow>=10.1.0")]
+_OPTIONAL_MARKER = ".optional_deps_failed"
+_OPTIONAL_RETRY_SECONDS = 24 * 3600
+
+
+def _needs_optional_deps(cfg) -> bool:
+    """True if the settings use something that needs the optional packages."""
+    return bool(
+        getattr(cfg, 'sync_master', True)
+        and getattr(cfg, 'sync_collection', True)
+        and getattr(cfg, 'collection_details', True)
+    )
+
+
+def _install_optional_deps(data_dir: str) -> None:
+    """Install missing optional packages, at most one attempt a day."""
+    import importlib
+    import time as _time
+    missing = _check_missing(_OPTIONAL_DEPS)
+    if not missing:
+        return
+    marker = os.path.join(data_dir, _OPTIONAL_MARKER)
+    try:
+        age = _time.time() - os.path.getmtime(marker)
+        # A marker dated in the future (clock change) counts as expired.
+        if 0 <= age < _OPTIONAL_RETRY_SECONDS:
+            log_trace(f"Optional packages missing, install retried daily: {[p for _, p in missing]}")
+            return
+    except OSError:
+        pass
+    _pkgs = ' '.join(p for _, p in missing)
+    # Written before trying, so an attempt that hangs or is killed also
+    # waits a day before the next one.
+    try:
+        with open(marker, "w") as _f:
+            _f.write(_pkgs)
+    except OSError:
+        pass
+    log_info(f"Installing optional package(s) for collection posters: {_pkgs}")
+    try:
+        from PythonDepManager import ensure_import as _ensure_import
+        _ensure_import(*[f"{imp}:{pip}" for imp, pip in missing])
+    except (Exception, SystemExit) as e:
+        log_trace(f"PythonDepManager could not install optional packages: {e}")
+    importlib.invalidate_caches()
+    missing = _check_missing(missing)
+    if missing:
+        import subprocess
+        for _mod, _pkg in missing:
+            try:
+                subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "--break-system-packages", _pkg],
+                    capture_output=True, text=True, timeout=120,
+                )
+            except Exception as e:
+                log_trace(f"pip install {_pkg} failed: {e}")
+        importlib.invalidate_caches()
+        missing = _check_missing(missing)
+    if missing:
+        _pkgs = ' '.join(p for _, p in missing)
+        log_warn(
+            f"Optional package(s) {_pkgs} could not be installed, so collections "
+            f"keep Plex's own poster. Trying again in a day. To add them now, run: "
+            f"{sys.executable} -m pip install --break-system-packages {_pkgs}"
+        )
+        return
+    try:
+        os.remove(marker)
+    except OSError:
+        pass
+    from plex import collection_art
+    collection_art.refresh()
+
+
 def initialize(config_dict: dict = None, resume_orphaned: bool = True, start_worker: bool = True):
     """
     Initialize queue, DLQ, and worker with validated configuration.
@@ -588,6 +668,12 @@ def initialize(config_dict: dict = None, resume_orphaned: bool = True, start_wor
     )
 
     if start_worker:
+        # Hooks never start the worker, so this never slows a hook down.
+        if _needs_optional_deps(config):
+            try:
+                _install_optional_deps(data_dir)
+            except Exception as e:
+                log_debug(f"Optional package install skipped: {e}")
         if worker.try_start_exclusive(resume_orphaned=resume_orphaned):
             log_info("Initialization complete (worker started)")
         else:

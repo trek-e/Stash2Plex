@@ -31,6 +31,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Same File in Several Libraries**: when the same file is in several configured libraries, each copy is updated. Before, the scene was skipped as a low-confidence match, so scenes that never synced may now sync.
 - **Reconciliation** uses the same matching: it looks in every library and prefers the exact file.
 - **Plex Path Map**: `plex_unmatched_path_map` (now shown as "Plex Path Map") is also used for full path matching, where every rule whose Stash prefix fits is tried, so one Stash prefix can map to several Plex prefixes. Paths and prefixes compare ignoring case when the Plex or the Stash side is a Windows path (drive letter or network share), and exactly when both are Linux paths. A suggested path map rule never has `/` as a prefix (the parser drops such a rule): when Plex's path is Stash's with a folder in front removed, the shared top folder goes into both prefixes (`/media=>/data/media`).
+### Added
+
+- **Network Collections**: `collection_network` also adds scenes to a collection named after their studio's parent studio.
+- **Collection Prefixes**: `collection_site_prefix` and `collection_network_prefix` name collections like `Site: Brazzers Exxtra` and `Network: Brazzers`. Both default to empty, so existing studio collections keep their names.
+- **Collection Summary and Poster**: `collection_details` fills in studio and network collections' summary from the studio's description and poster from its logo, padded to 2:3, in every library that has the collection. It never replaces a summary, poster or sort title set in Plex. `collection_text_posters` gives studios without a usable logo a poster with their name on it.
+- **Collection Sort Titles**: `collection_sort_ignore_prefix` sorts prefixed collections by the studio name alone.
+- **Optional Pillow Dependency**: Task runs install Pillow when `collection_details` is on (hooks never do). A failed install is retried once a day. Without Pillow, collections keep Plex's poster.
+
+### Changed
+
+- **Collection Details On by Default**: `collection_details` is on unless turned off, so existing studio collections get a summary and poster from Stash at their next sync. Only collections with no summary and Plex's tiled poster are changed. Turn the setting off to keep them as they are.
+- **Collection Matching**: Collection names are compared case-insensitively, as Plex compares them.
+- **Your Collections Are Kept**: A sync takes a scene out only of collections the plugin makes: ones named with a collection prefix or after a Stash studio, or that it has dressed. Before, it took scenes out of every other collection, including ones made by hand in Plex.
+- **Empty Collections**: A collection the plugin dressed is deleted once a sync leaves it empty, unless it shows a summary, poster or sort title set in Plex.
+- **Preserve Plex Edits**: With `preserve_plex_edits` on, scenes still keep their collections, and those collections now get their summary and poster filled in too.
 
 ## [1.6.11] - 2026-05-09
 

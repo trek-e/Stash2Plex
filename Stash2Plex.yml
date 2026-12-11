@@ -185,6 +185,30 @@ settings:
     displayName: "Sync Collection"
     description: "Add items to Plex collection based on studio name"
     type: BOOLEAN
+  collection_site_prefix:
+    displayName: "Studio Collection Prefix"
+    description: "Text in front of the studio collection's name, e.g. 'Site:' gives 'Site: Brazzers'. Leave empty for the plain studio name (default)."
+    type: STRING
+  collection_network:
+    displayName: "Network Collections"
+    description: "Also add scenes to a collection named after their studio's parent studio (the network). Default: false"
+    type: BOOLEAN
+  collection_network_prefix:
+    displayName: "Network Collection Prefix"
+    description: "Text in front of the network collection's name, e.g. 'Network:'. Default: empty"
+    type: STRING
+  collection_details:
+    displayName: "Collection Summary and Poster"
+    description: "Fill in studio and network collections' summary and poster from the studio's description and logo in Stash. Never replaces a summary or poster you set in Plex. Default: true"
+    type: BOOLEAN
+  collection_text_posters:
+    displayName: "Name Posters for Collections Without a Logo"
+    description: "When a studio has no usable logo, give its collection a poster with its name written on it instead of Plex's tiled one. Default: false"
+    type: BOOLEAN
+  collection_sort_ignore_prefix:
+    displayName: "Sort Collections Without Prefix"
+    description: "Sort prefixed collections by name alone, so 'Site: Brazzers' sorts under B. Default: false (prefixed collections group together)"
+    type: BOOLEAN
   trigger_plex_scan:
     displayName: "Trigger Plex Scan"
     description: "Trigger Plex library scan when Stash identifies a new scene (default: false)"
