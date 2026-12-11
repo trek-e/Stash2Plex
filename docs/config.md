@@ -223,6 +223,33 @@ These settings have no usable defaults and must be configured before Stash2Plex 
 
 ---
 
+### job_delay_ms
+
+| Property | Value |
+|----------|-------|
+| Type | NUMBER |
+| Required | No |
+| Default | `150` |
+| Range | 0-5000 |
+
+**Description:** Milliseconds to wait after each synced scene, in both the
+background worker and the Process Queue task.
+
+**Behavior:** The pause was added in 1.3.3 because, without it, large batch
+syncs tripped the circuit breaker with Plex read timeouts after about 160
+items. Each scene's own work takes roughly 0.1-0.2 seconds, so the default
+pause makes up about 40% of a large sync's time. A value outside 0-5000 is
+clamped, and one that isn't a number means 150, with a warning either way.
+The older `STASH2PLEX_BATCH_JOB_DELAY_SECS` environment variable still
+overrides this for the Process Queue task when it is set.
+
+**When to change:**
+- **Lower it, down to 0,** for faster large syncs when Plex keeps up. Watch
+  the log for read timeouts or circuit breaker messages.
+- **Raise it** if a large sync trips the circuit breaker
+
+---
+
 ### trigger_plex_scan
 
 | Property | Value |
@@ -513,6 +540,7 @@ Stash2Plex validates your configuration on startup. Invalid settings log errors 
 | connect_timeout | Must be 1-30 |
 | read_timeout | Must be 5-120 |
 | max_tags | Must be 10-500 |
+| job_delay_ms | 0-5000; other values are clamped (not an error) |
 | reconcile_interval | Must be one of: never, hourly, daily, weekly |
 | reconcile_scope | Must be one of: all, 24h, 7days |
 

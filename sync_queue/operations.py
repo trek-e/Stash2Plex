@@ -9,7 +9,6 @@ import json
 import os
 import pickle
 import sqlite3
-import tempfile
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -429,40 +428,110 @@ def get_queued_scene_ids(queue_path: str, completed_window: float = 604800.0) ->
 
 
 def _get_sync_timestamps_path(data_dir: str) -> str:
-    """Get path to sync timestamps JSON file."""
+    """Path of the old sync timestamps JSON file (imported once, then kept
+    as sync_timestamps.json.imported)."""
     return os.path.join(data_dir, 'sync_timestamps.json')
+
+
+def _get_sync_timestamps_db_path(data_dir: str) -> str:
+    """Path of the sync timestamps database."""
+    return os.path.join(data_dir, 'sync_timestamps.db')
+
+
+def _import_sync_timestamps_json(conn: sqlite3.Connection, data_dir: str) -> None:
+    """Move timestamps from the old JSON file into the database, once.
+
+    Runs under the file lock the JSON file always used, so two processes
+    never import at the same time. The newer of two timestamps for a scene
+    wins. The file is then renamed to sync_timestamps.json.imported; one
+    that can't be read is renamed to sync_timestamps.json.bad and nothing is
+    imported from it. Either way it is never overwritten.
+    """
+    path = _get_sync_timestamps_path(data_dir)
+    if not os.path.exists(path):
+        return
+    with open(path + '.lock', 'a+') as lock_file:
+        lock_exclusive(lock_file, blocking=True)
+        try:
+            if not os.path.exists(path):
+                return  # another process imported it while we waited
+            try:
+                with open(path, 'r') as f:
+                    raw = json.load(f)
+                if not isinstance(raw, dict):
+                    raise ValueError("sync_timestamps.json must contain a JSON object")
+                rows = [(int(k), float(v)) for k, v in raw.items()]
+            except (json.JSONDecodeError, OSError, ValueError, TypeError) as exc:
+                log_warn(
+                    f"Could not read {path} ({exc}); keeping it as "
+                    f"sync_timestamps.json.bad and starting without it"
+                )
+                os.replace(path, path + '.bad')
+                return
+            with conn:
+                conn.executemany(
+                    'INSERT INTO sync_timestamps (scene_id, synced_at) VALUES (?, ?) '
+                    'ON CONFLICT(scene_id) DO UPDATE SET synced_at = MAX(synced_at, excluded.synced_at)',
+                    rows,
+                )
+            os.replace(path, path + '.imported')
+            log_info(f"Moved {len(rows)} sync timestamps into sync_timestamps.db")
+        finally:
+            unlock(lock_file)
+
+
+def _connect_sync_timestamps(data_dir: str) -> sqlite3.Connection:
+    """Open the sync timestamps database, creating it (and importing the old
+    JSON file) if needed."""
+    os.makedirs(data_dir, exist_ok=True)
+    conn = sqlite3.connect(_get_sync_timestamps_db_path(data_dir), timeout=30)
+    try:
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS sync_timestamps '
+            '(scene_id INTEGER PRIMARY KEY, synced_at REAL NOT NULL)'
+        )
+        _import_sync_timestamps_json(conn, data_dir)
+    except Exception:
+        conn.close()
+        raise
+    return conn
 
 
 def load_sync_timestamps(data_dir: str) -> dict[int, float]:
     """
-    Load sync timestamps from JSON file.
+    Load sync timestamps.
 
     Args:
         data_dir: Queue data directory (same as queue_path)
 
     Returns:
-        Dict mapping scene_id -> last_synced_at timestamp
+        Dict mapping scene_id -> last_synced_at timestamp (empty if they
+        can't be read)
     """
-    path = _get_sync_timestamps_path(data_dir)
-    if not os.path.exists(path):
+    if not os.path.exists(_get_sync_timestamps_db_path(data_dir)) and \
+            not os.path.exists(_get_sync_timestamps_path(data_dir)):
         return {}
-
     try:
-        with open(path, 'r') as f:
-            data = json.load(f)
-            # JSON keys are strings, convert back to int
-            return {int(k): v for k, v in data.items()}
-    except (json.JSONDecodeError, IOError):
+        conn = _connect_sync_timestamps(data_dir)
+    except (sqlite3.Error, OSError) as e:
+        log_warn(f"Could not read sync timestamps: {e}")
         return {}
+    try:
+        return {int(k): v for k, v in conn.execute('SELECT scene_id, synced_at FROM sync_timestamps')}
+    except sqlite3.Error as e:
+        log_warn(f"Could not read sync timestamps: {e}")
+        return {}
+    finally:
+        conn.close()
 
 
 def save_sync_timestamp(data_dir: str, scene_id: int, timestamp: float) -> bool:
     """
     Save sync timestamp for a scene.
 
-    Guards the read-modify-write with an exclusive file lock and writes via a
-    unique temporary file + atomic os.replace. If an existing sync_timestamps.json
-    cannot be read or parsed, aborts without overwriting it.
+    Writes one row of a small SQLite database, so the cost doesn't grow with
+    the number of scenes synced (the old JSON file was read and rewritten in
+    full after every scene).
 
     Args:
         data_dir: Queue data directory
@@ -470,53 +539,22 @@ def save_sync_timestamp(data_dir: str, scene_id: int, timestamp: float) -> bool:
         timestamp: time.time() when sync completed
 
     Returns:
-        True if saved successfully, False if aborted due to existing file error.
+        True if saved, False if the database couldn't be written.
     """
-    os.makedirs(data_dir, exist_ok=True)
-    path = _get_sync_timestamps_path(data_dir)
-    lock_path = path + '.lock'
-
-    with open(lock_path, 'a+') as lock_file:
-        lock_exclusive(lock_file, blocking=True)
-        try:
-            timestamps: dict[int, float] = {}
-            if os.path.exists(path):
-                try:
-                    with open(path, 'r') as f:
-                        raw = json.load(f)
-                    if not isinstance(raw, dict):
-                        raise ValueError("sync_timestamps.json must contain a JSON object")
-                    timestamps = {int(k): v for k, v in raw.items()}
-                except (json.JSONDecodeError, OSError, ValueError, TypeError) as exc:
-                    log_warn(
-                        f"Aborting save_sync_timestamp for scene {scene_id}: "
-                        f"failed to parse existing {path}: {exc}"
-                    )
-                    return False
-
-            timestamps[int(scene_id)] = timestamp
-
-            temp_path = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode='w',
-                    dir=data_dir,
-                    prefix='.sync_timestamps.',
-                    suffix='.tmp',
-                    delete=False,
-                ) as tmp:
-                    temp_path = tmp.name
-                    json.dump(timestamps, tmp)
-                    tmp.flush()
-                os.replace(temp_path, path)
-            except Exception:
-                if temp_path and os.path.exists(temp_path):
-                    try:
-                        os.unlink(temp_path)
-                    except OSError:
-                        pass
-                raise
-
-            return True
-        finally:
-            unlock(lock_file)
+    try:
+        conn = _connect_sync_timestamps(data_dir)
+    except (sqlite3.Error, OSError) as e:
+        log_warn(f"Could not save sync timestamp for scene {scene_id}: {e}")
+        return False
+    try:
+        with conn:
+            conn.execute(
+                'INSERT OR REPLACE INTO sync_timestamps (scene_id, synced_at) VALUES (?, ?)',
+                (int(scene_id), float(timestamp)),
+            )
+        return True
+    except sqlite3.Error as e:
+        log_warn(f"Could not save sync timestamp for scene {scene_id}: {e}")
+        return False
+    finally:
+        conn.close()

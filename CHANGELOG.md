@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Background Image**: The Plex background is now the scene's screenshot. It was taken from Stash's `paths.preview`, which is the scene's preview video (MP4), not an image: where previews hadn't been generated Stash answered 403 and the log showed `Failed to fetch image from Stash: HTTP Error 403: Forbidden (url=.../scene/<id>/preview)`, and where they had, a video was uploaded as the background. Deferred hydration already used the screenshot.
 - **Only Images Uploaded**: Poster and background bytes from Stash are checked before upload, and anything that isn't a JPEG, PNG, WebP, GIF, BMP, TIFF, AVIF or HEIF image (a video, an error page) is skipped with a warning, instead of being stored in Plex, which then logs `UltraBlurProcessor: Failed to decode image data`. Jobs queued before this fix, which carry the preview URL as their background, get the screenshot instead.
 - **WebP Images Sent as JPEG**: Stash keeps scraped cover images as WebP, which Plex's UltraBlurProcessor can't decode (`Failed to decode image data`; the item gets no UltraBlur colours). Images that aren't JPEG or PNG are converted to JPEG before upload when Pillow is installed (HEIF needs the pillow-heif plugin as well). Without Pillow they are uploaded unchanged, with one warning per run.
+### Added
+
+- **Pause Between Scenes Setting**: `job_delay_ms` sets the pause after each synced scene (default 150 ms, as before). It applies to the background worker and to the Process Queue task. Before, the pause was fixed, and could be changed only for Process Queue through an environment variable that Docker installs rarely set. With 0, a large sync runs about 40% faster.
+
+### Changed
+
+- **Sync Timestamps in SQLite**: The time each scene was last synced is now kept in `sync_timestamps.db` instead of `sync_timestamps.json`. The JSON file was read and rewritten in full after every scene, so each save got slower as the library grew. Now a save writes one row. The old file is imported on first use and kept as `sync_timestamps.json.imported`. An unreadable one is kept as `sync_timestamps.json.bad`. A version older than this one won't see timestamps saved after the upgrade.
 
 ## [1.6.11] - 2026-05-09
 

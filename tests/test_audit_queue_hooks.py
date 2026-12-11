@@ -266,12 +266,12 @@ class TestQueueDedupSinglePassH7:
 
 
 # ---------------------------------------------------------------------------
-# M7: save_sync_timestamp locks, uses NamedTemporaryFile, aborts on corrupt JSON
+# M7: sync timestamps never overwrite a corrupt file
 # ---------------------------------------------------------------------------
 
 class TestSaveSyncTimestampM7:
-    def test_aborts_without_overwriting_corrupt_json(self, tmp_path):
-        from sync_queue.operations import save_sync_timestamp
+    def test_corrupt_json_is_set_aside_not_overwritten(self, tmp_path):
+        from sync_queue.operations import save_sync_timestamp, load_sync_timestamps
 
         ts_file = tmp_path / "sync_timestamps.json"
         ts_file.write_text("{corrupt json")
@@ -279,10 +279,11 @@ class TestSaveSyncTimestampM7:
         with patch("sync_queue.operations.log_warn") as mock_warn:
             ok = save_sync_timestamp(str(tmp_path), scene_id=42, timestamp=1700000000.0)
 
-        assert ok is False
-        assert ts_file.read_text() == "{corrupt json"
+        assert ok is True
+        assert (tmp_path / "sync_timestamps.json.bad").read_text() == "{corrupt json"
         mock_warn.assert_called_once()
         assert (tmp_path / "sync_timestamps.json.lock").exists()
+        assert load_sync_timestamps(str(tmp_path)) == {42: 1700000000.0}
 
     def test_saves_atomically_and_returns_true(self, tmp_path):
         from sync_queue.operations import save_sync_timestamp, load_sync_timestamps

@@ -136,6 +136,10 @@ settings:
     displayName: "Max Tags"
     description: "Maximum number of tags/genres to sync per Plex item (default: 100). Plex has no documented limit."
     type: NUMBER
+  job_delay_ms:
+    displayName: "Pause Between Scenes (ms)"
+    description: "Milliseconds to wait after each synced scene (default: 150, range: 0-5000). 0 syncs fastest."
+    type: NUMBER
   # ----- Field Sync Settings -----
   sync_master:
     displayName: "Enable Field Sync"

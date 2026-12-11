@@ -318,7 +318,7 @@ class TestLoadSyncTimestamps:
         assert result == {123: 1700000000.0, 456: 1700001000.0}
 
     def test_load_sync_timestamps_returns_empty_on_json_error(self, tmp_path):
-        """load_sync_timestamps returns empty dict on JSON decode error."""
+        """An unreadable old JSON file is set aside as .bad, never overwritten."""
         from sync_queue.operations import load_sync_timestamps
 
         # Create invalid JSON file
@@ -329,6 +329,8 @@ class TestLoadSyncTimestamps:
         result = load_sync_timestamps(str(tmp_path))
 
         assert result == {}
+        assert not ts_path.exists()
+        assert (tmp_path / "sync_timestamps.json.bad").read_text() == "not valid json {{{"
 
     def test_load_sync_timestamps_converts_string_keys_to_int(self, tmp_path):
         """load_sync_timestamps converts string scene IDs to integers."""
@@ -354,68 +356,70 @@ class TestLoadSyncTimestamps:
 class TestSaveSyncTimestamp:
     """Tests for save_sync_timestamp() function."""
 
-    def test_save_sync_timestamp_creates_file(self, tmp_path):
-        """save_sync_timestamp creates JSON file when it doesn't exist."""
-        from sync_queue.operations import save_sync_timestamp
+    def test_save_sync_timestamp_creates_database(self, tmp_path):
+        """save_sync_timestamp creates the database when it doesn't exist."""
+        from sync_queue.operations import save_sync_timestamp, load_sync_timestamps
 
-        save_sync_timestamp(str(tmp_path), scene_id=123, timestamp=1700000000.0)
+        assert save_sync_timestamp(str(tmp_path), scene_id=123, timestamp=1700000000.0) is True
 
-        ts_path = tmp_path / "sync_timestamps.json"
-        assert ts_path.exists()
+        assert (tmp_path / "sync_timestamps.db").exists()
+        assert load_sync_timestamps(str(tmp_path)) == {123: 1700000000.0}
 
-        with open(ts_path) as f:
-            data = json.load(f)
-        assert "123" in data  # JSON stores keys as strings
-        assert data["123"] == 1700000000.0
+    def test_save_sync_timestamp_imports_old_json_first(self, tmp_path):
+        """Timestamps in the old JSON file are kept when a new one is saved."""
+        from sync_queue.operations import save_sync_timestamp, load_sync_timestamps
 
-    def test_save_sync_timestamp_updates_existing(self, tmp_path):
-        """save_sync_timestamp preserves existing timestamps and adds new."""
-        from sync_queue.operations import save_sync_timestamp
-
-        # Create initial timestamps
-        initial = {"100": 1700000000.0}
         ts_path = tmp_path / "sync_timestamps.json"
         with open(ts_path, "w") as f:
-            json.dump(initial, f)
+            json.dump({"100": 1700000000.0}, f)
 
-        # Save new timestamp
         save_sync_timestamp(str(tmp_path), scene_id=200, timestamp=1700001000.0)
 
-        # Both should be present
-        with open(ts_path) as f:
-            data = json.load(f)
-        assert "100" in data
-        assert data["100"] == 1700000000.0
-        assert "200" in data
-        assert data["200"] == 1700001000.0
+        assert load_sync_timestamps(str(tmp_path)) == {100: 1700000000.0, 200: 1700001000.0}
+        assert not ts_path.exists()
+        assert json.loads((tmp_path / "sync_timestamps.json.imported").read_text()) == {"100": 1700000000.0}
 
     def test_save_sync_timestamp_overwrites_existing_scene(self, tmp_path):
         """save_sync_timestamp overwrites timestamp for same scene."""
-        from sync_queue.operations import save_sync_timestamp
+        from sync_queue.operations import save_sync_timestamp, load_sync_timestamps
 
         save_sync_timestamp(str(tmp_path), scene_id=123, timestamp=1700000000.0)
         save_sync_timestamp(str(tmp_path), scene_id=123, timestamp=1700999999.0)
 
-        ts_path = tmp_path / "sync_timestamps.json"
-        with open(ts_path) as f:
-            data = json.load(f)
+        assert load_sync_timestamps(str(tmp_path)) == {123: 1700999999.0}
 
-        # Should have new value
-        assert data["123"] == 1700999999.0
+    def test_newer_timestamp_wins_when_importing(self, tmp_path):
+        """A scene in both the database and an old JSON file keeps the newer time."""
+        from sync_queue.operations import save_sync_timestamp, load_sync_timestamps
 
-    def test_save_sync_timestamp_atomic_write(self, tmp_path):
-        """save_sync_timestamp uses atomic write (temp file + rename)."""
+        save_sync_timestamp(str(tmp_path), scene_id=1, timestamp=500.0)
+        save_sync_timestamp(str(tmp_path), scene_id=2, timestamp=100.0)
+        (tmp_path / "sync_timestamps.json").write_text(json.dumps({"1": 200.0, "2": 300.0}))
+
+        assert load_sync_timestamps(str(tmp_path)) == {1: 500.0, 2: 300.0}
+
+    def test_unwritable_database_returns_false(self, tmp_path):
+        """A database that can't be opened makes save return False, not raise."""
         from sync_queue.operations import save_sync_timestamp
 
-        save_sync_timestamp(str(tmp_path), scene_id=123, timestamp=1700000000.0)
+        (tmp_path / "sync_timestamps.db").mkdir()  # a folder where the file should be
+        with patch("sync_queue.operations.log_warn") as warn:
+            assert save_sync_timestamp(str(tmp_path), scene_id=1, timestamp=1.0) is False
+        warn.assert_called_once()
 
-        # temp file should not remain
-        temp_path = tmp_path / "sync_timestamps.json.tmp"
-        assert not temp_path.exists()
+    def test_many_saves_stay_fast(self, tmp_path):
+        """Saving doesn't reread everything: 1,000 saves on top of 50,000 rows."""
+        import time
+        from sync_queue.operations import save_sync_timestamp, load_sync_timestamps
 
-        # actual file should exist
-        ts_path = tmp_path / "sync_timestamps.json"
-        assert ts_path.exists()
+        (tmp_path / "sync_timestamps.json").write_text(
+            json.dumps({str(i): float(i) for i in range(50_000)}))
+        save_sync_timestamp(str(tmp_path), scene_id=0, timestamp=0.0)  # import once
+        start = time.perf_counter()
+        for i in range(1000):
+            save_sync_timestamp(str(tmp_path), scene_id=60_000 + i, timestamp=1.0)
+        assert time.perf_counter() - start < 20
+        assert len(load_sync_timestamps(str(tmp_path))) == 51_000
 
 
 # =============================================================================
