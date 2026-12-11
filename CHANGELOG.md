@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Performer Names Ignore Case**: A performer whose name differs only in capitals between Stash and Plex (which Plex treats as one performer) no longer makes the list be rewritten on every sync.
 ### Added
 
+- **Sync a Library Now**: In the settings window, each movie library the plugin searches (including "Other Videos" libraries) has a **Sync now** button, which runs Sync All for that library alone as a background job. It waits until changes in the window are saved, since the job uses the saved settings, and is off while the plugin's Enabled setting is off. The library is sent as a one-item list, so a name with a comma is never split.
 - **`sync_library` Task Mode**: Sync All for the Plex libraries named in `library` (one name, a list, or comma-separated). With `plex_library` set, only libraries in it are accepted, since the worker searches only those. Meant to be started with `runPluginTask`, e.g. from a settings window. Items of a list are taken whole, so a library whose name has a comma can be given as a one-item list.
 
 ### Changed
