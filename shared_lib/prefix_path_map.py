@@ -90,3 +90,39 @@ def map_stash_to_plex(stash_path: str, mappings: List[Tuple[str, str]]) -> str:
     """
     reversed_pairs = [(dst, src) for src, dst in mappings]
     return _apply_prefix(stash_path, reversed_pairs)
+
+
+def stash_to_plex_candidates(stash_path: str, mappings: List[Tuple[str, str]]) -> List[str]:
+    """Every Plex-side path a Stash file could appear under.
+
+    Unlike :func:`map_stash_to_plex` (first match wins), this applies *every*
+    mapping whose Stash prefix matches. One Stash prefix can sit on several Plex
+    prefixes - for example a pooled ``/data`` mount in Stash whose files Plex
+    sees under ``/mnt/disk1`` and ``/mnt/disk2`` - so the caller can check each
+    one. Prefixes compare ignoring case when the path or the prefix is a
+    Windows path, exactly otherwise, as the matcher compares the paths.
+
+    When no mapping applies, the untranslated path is returned, for deployments
+    where Plex and Stash see the same paths. When a mapping does apply, only the
+    translated paths are returned: the Stash-side path then names a different
+    place in Plex's view, and a file Plex has there is not this one.
+
+    Returns:
+        Normalized (forward-slash) paths, no duplicates.
+    """
+    normalized = stash_path.replace('\\', '/')
+    results: List[str] = []
+    for plex_prefix, stash_prefix in mappings:
+        src = stash_prefix.replace('\\', '/').rstrip('/')
+        dst = plex_prefix.replace('\\', '/').rstrip('/')
+        if not src:
+            continue
+        if _is_windows_or_unc(src) or _is_windows_or_unc(normalized):
+            path_cmp, src_cmp = normalized.casefold(), src.casefold()
+        else:
+            path_cmp, src_cmp = normalized, src
+        if path_cmp == src_cmp or path_cmp.startswith(src_cmp + '/'):
+            mapped = dst + normalized[len(src):]
+            if mapped not in results:
+                results.append(mapped)
+    return results or [normalized]

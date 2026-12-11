@@ -101,6 +101,259 @@ def _item_has_file(item, path_or_filename: str, exact: bool = True, case_insensi
     return False
 
 
+def _is_windows_path(path: str) -> bool:
+    """A drive-letter (C:/...) or network-share (//server/...) path, either slash."""
+    p = path.replace('\\', '/')
+    return p.startswith('//') or (len(p) >= 2 and p[0].isalpha() and p[1] == ':')
+
+
+def _normalize_path(path: str) -> str:
+    """Normalize a path for comparison: forward slashes, doubled slashes
+    collapsed, and case-folded when it is a Windows path.
+
+    Windows ignores case in paths; Linux doesn't, so two Linux paths must
+    match exactly (see ExpectedPaths for comparing across the two).
+    """
+    path = path.replace('\\', '/')
+    # Collapse doubled slashes, keeping a UNC path's leading pair.
+    lead = '//' if path.startswith('//') else ''
+    normalized = lead + re.sub(r'/{2,}', '/', path[len(lead):])
+    return normalized.casefold() if _is_windows_path(normalized) else normalized
+
+
+class ExpectedPaths:
+    """The normalized Plex-side paths a Stash file could have.
+
+    `in` takes a normalized Plex path. It matches ignoring case when either
+    side is a Windows path (Plex or Stash on Windows), exactly when both are
+    Linux paths.
+    """
+
+    def __init__(self, paths, any_case: bool = False):
+        self._paths = set(paths)
+        self._folded = {p.casefold() for p in self._paths}
+        self.any_case = any_case or any(_is_windows_path(p) for p in self._paths)
+
+    def __contains__(self, path) -> bool:
+        if path in self._paths:
+            return True
+        return (self.any_case or _is_windows_path(path)) and path.casefold() in self._folded
+
+    def __iter__(self):
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+    def __eq__(self, other) -> bool:
+        return set(self._paths) == set(other)
+
+    def __repr__(self) -> str:
+        return f"ExpectedPaths({sorted(self._paths)!r}, any_case={self.any_case})"
+
+
+def _first_segment(normalized_path: str) -> str:
+    """The first component of a normalized path: 'data' for '/data/x', 'c:' for 'c:/x'."""
+    return normalized_path.lstrip('/').split('/', 1)[0]
+
+
+def _item_paths(item) -> list:
+    """Every media part path of a Plex item."""
+    paths = []
+    try:
+        for media in getattr(item, 'media', None) or []:
+            for part in getattr(media, 'parts', None) or []:
+                file_path = getattr(part, 'file', None)
+                if isinstance(file_path, str) and file_path:
+                    paths.append(file_path)
+    except Exception as e:
+        log_debug(f"Error reading item paths: {e}")
+    return paths
+
+
+def paths_comparable(plex_paths, expected_paths: set) -> bool:
+    """True if Plex's paths live in the same tree as the expected ones.
+
+    When Plex and Stash see files under different roots (say Stash '/data',
+    Plex '/media') and no path map says how they relate, a full-path check
+    can't succeed and isn't attempted. When they share a root, a Plex file
+    with the right name in another folder is a different file.
+    """
+    roots = {_first_segment(p) for p in expected_paths}
+    folded_roots = {r.casefold() for r in roots}
+    any_case = getattr(expected_paths, 'any_case', False)
+    for p in plex_paths:
+        normalized = _normalize_path(p)
+        segment = _first_segment(normalized)
+        if segment in roots:
+            return True
+        if (any_case or _is_windows_path(normalized)) and segment.casefold() in folded_roots:
+            return True
+    return False
+
+
+def suggest_path_map(stash_path: str, plex_path: str) -> Optional[str]:
+    """A plex_unmatched_path_map rule that would turn stash_path into plex_path.
+
+    The two paths must end in the same file name and at least one folder,
+    compared case-insensitively; what comes before that shared tail is the
+    Plex and Stash prefix. When that would leave Stash's prefix empty (Stash
+    '/media2/...', Plex '/mnt/media2/...'), the top shared folder goes in the
+    prefixes instead, since a path map can't map the root; likewise for Plex
+    (Plex '/media/...', Stash '/data/media/...'). Returns None when
+    they share too little to tell where the mounts differ, or when they are
+    already the same path.
+    """
+    stash_parts = stash_path.replace('\\', '/').rstrip('/').split('/')
+    plex_parts = plex_path.replace('\\', '/').rstrip('/').split('/')
+    shared = 0
+    while (shared < min(len(stash_parts), len(plex_parts))
+           and stash_parts[-1 - shared].casefold() == plex_parts[-1 - shared].casefold()):
+        shared += 1
+    # Leave at least one folder (or drive) of each path for its prefix: a
+    # rule can't map the root, and parse_prefix_mappings drops one that tries.
+    while shared > 0 and (not any(stash_parts[:-shared]) or not any(plex_parts[:-shared])):
+        shared -= 1
+    # The file name plus at least one folder must still be shared.
+    if shared < 2:
+        return None
+    stash_prefix = '/'.join(stash_parts[:-shared])
+    plex_prefix = '/'.join(plex_parts[:-shared])
+    if not stash_prefix or not plex_prefix or stash_prefix.casefold() == plex_prefix.casefold():
+        return None
+    return f"{plex_prefix}=>{stash_prefix}"
+
+
+# Path map hints already logged by this process, so each is logged once,
+# and only the first few: one is usually enough to show what is wrong.
+_path_map_hints: set = set()
+_MAX_PATH_MAP_HINTS = 3
+
+
+def _hint_path_map(stash_path: str, plex_paths: list) -> None:
+    """Say once how to let full-path matching compare Stash and Plex paths."""
+    from validation.obfuscation import obfuscate_path
+    rules = [r for r in (suggest_path_map(stash_path, p) for p in plex_paths) if r]
+    # The rule from the Plex path sharing the longest tail is the likeliest.
+    rule = min(rules, key=len) if rules else None
+    key = rule or _first_segment(_normalize_path(stash_path))
+    if key in _path_map_hints or len(_path_map_hints) >= _MAX_PATH_MAP_HINTS:
+        return
+    _path_map_hints.add(key)
+    if rule:
+        plex_prefix, stash_prefix = rule.split('=>', 1)
+        log_info(
+            f"Full-path matching can't compare paths: Stash has this file under "
+            f"'{obfuscate_path(stash_prefix)}', Plex under '{obfuscate_path(plex_prefix)}'. "
+            f"Add '{obfuscate_path(plex_prefix)}=>{obfuscate_path(stash_prefix)}' to the Plex "
+            f"Path Map setting (plex_unmatched_path_map) so same-named files in different "
+            f"folders are told apart. Matching by file name until then."
+        )
+    else:
+        root = '/' + stash_path.replace('\\', '/').lstrip('/').split('/', 1)[0]
+        log_info(
+            f"Full-path matching can't compare paths: Stash's start with "
+            f"'{obfuscate_path(root)}' and no Plex path does. If Plex "
+            f"mounts your media somewhere else, set the Plex Path Map setting "
+            f"(plex_unmatched_path_map), e.g. '/plex/prefix=>/stash/prefix'. "
+            f"Matching by file name until then."
+        )
+
+
+def expected_plex_paths(stash_path: str, path_mappings: Optional[list] = None) -> set:
+    """Normalized Plex-side paths that a Stash file could have.
+
+    Args:
+        stash_path: File path as Stash reports it
+        path_mappings: (plex_prefix, stash_prefix) pairs from
+            ``shared_lib.prefix_path_map.parse_prefix_mappings``
+
+    Returns:
+        Set of normalized paths: the Stash path itself plus every translation
+        through a matching mapping.
+    """
+    from shared_lib.prefix_path_map import stash_to_plex_candidates
+    return ExpectedPaths(
+        {_normalize_path(p) for p in stash_to_plex_candidates(stash_path, path_mappings or [])},
+        any_case=_is_windows_path(stash_path),
+    )
+
+
+def item_matches_path(item, expected_paths: set) -> bool:
+    """True if any media part of a Plex item has one of the expected full paths."""
+    return any(_normalize_path(p) in expected_paths for p in _item_paths(item))
+
+
+def _scan_library_for_paths(library, library_name, expected_paths, library_cache, debug_logging):
+    """Every item in a library with one of the expected full paths.
+
+    Uses the library cache when it has the library: cached file paths are
+    checked first, so only exact items are fetched from Plex.
+    """
+    found = []
+    try:
+        cached_items = library_cache.get_library_items(library_name) if library_cache is not None else None
+        if cached_items is not None:
+            for item_data in cached_items:
+                if any(_normalize_path(p) in expected_paths for p in item_data.get('file_paths', [])):
+                    try:
+                        actual_item = library.fetchItem(item_data['key'])
+                        if actual_item is not None:
+                            found.append(actual_item)
+                    except Exception as e:
+                        log_debug(f"Failed to fetch cached item {item_data['key']}: {e}")
+        else:
+            all_items = library.all()
+            if library_cache is not None:
+                library_cache.set_library_items(library_name, all_items)
+            found = [item for item in all_items if item_matches_path(item, expected_paths)]
+        if debug_logging:
+            log_info(f"[DEBUG] Exact-path scan of '{library_name}' found {len(found)} item(s)")
+    except Exception as e:
+        log_warn(f"Exact-path scan failed: {e}")
+    return found
+
+
+def _scan_library_by_filename(library, library_name, filename_lower, library_cache, debug_logging):
+    """Scan every item in a library for a matching filename (uses library_cache when given)."""
+    found = []
+    try:
+        if debug_logging:
+            log_info("[DEBUG] Scanning all library items by filename")
+        else:
+            log_debug("Fallback: scanning all items...")
+
+        cached_items = None
+        if library_cache is not None:
+            cached_items = library_cache.get_library_items(library_name)
+
+        if cached_items is not None:
+            # Cache hit - match against cached data, then fetch actual items
+            log_debug(f"Library cache hit: {len(cached_items)} items")
+            for item_data in cached_items:
+                if _cached_item_has_file(item_data, filename_lower, case_insensitive=True):
+                    try:
+                        actual_item = library.fetchItem(item_data['key'])
+                        if actual_item is not None:
+                            found.append(actual_item)
+                            log_info(f"Found (cached): {actual_item.title}")
+                    except Exception as e:
+                        log_debug(f"Failed to fetch cached item {item_data['key']}: {e}")
+        else:
+            # Cache miss - do actual library scan
+            all_items = library.all()
+            log_debug(f"Scanning {len(all_items)} items...")
+            if library_cache is not None:
+                library_cache.set_library_items(library_name, all_items)
+            for item in all_items:
+                if _item_has_file(item, filename_lower, exact=False, case_insensitive=True):
+                    found.append(item)
+                    log_info(f"Found: {item.title}")
+    except Exception as e:
+        log_warn(f"Scan failed: {e}")
+    return found
+
+
 class MatchConfidence(Enum):
     HIGH = "high"   # Single unique match - auto-sync safe
     LOW = "low"     # Multiple candidates - needs review
@@ -176,6 +429,8 @@ def find_plex_items_with_confidence(
     library_cache: Optional["PlexCache"] = None,
     match_cache: Optional["MatchCache"] = None,
     debug_logging: bool = False,
+    path_mappings: Optional[list] = None,
+    full_path_matching: bool = True,
 ) -> tuple[MatchConfidence, Optional["Video"], list["Video"]]:
     """
     Find Plex item with confidence scoring and optional caching.
@@ -195,6 +450,19 @@ def find_plex_items_with_confidence(
         library_cache: Optional PlexCache for library/search result caching
         match_cache: Optional MatchCache for path-to-key mapping caching
         debug_logging: Enable verbose debug logging for troubleshooting
+        path_mappings: Optional (plex_prefix, stash_prefix) pairs used to
+            translate the Stash path for full-path matching
+        full_path_matching: When False, skip full-path narrowing and match by
+            filename only (the pre-existing behaviour)
+
+    Full-path matching:
+        Filename matches are narrowed to items whose full path equals the
+        Stash path (or its translations through ``path_mappings``). If the
+        title search only found same-named files in other folders of the same
+        tree, the library is searched for the exact path; a cached match that
+        turns out to be such a file is dropped and re-matched. When Plex's
+        paths are in a different tree (no path map for a Docker setup, say),
+        or no exact match exists, the previous filename-only behaviour applies.
 
     Returns:
         Tuple of (confidence, best_match_or_none, all_candidates):
@@ -233,6 +501,17 @@ def find_plex_items_with_confidence(
             try:
                 # Fetch item directly by key (1 API call vs search)
                 item = library.fetchItem(cached_key)
+                if item is not None and full_path_matching:
+                    # A match cached by filename alone (before full-path
+                    # matching, or when the right file wasn't in Plex yet)
+                    # may be a same-named file in another folder.
+                    expected = expected_plex_paths(stash_path, path_mappings)
+                    item_paths = _item_paths(item)
+                    if (item_paths and not item_matches_path(item, expected)
+                            and paths_comparable(item_paths, expected)):
+                        log_debug(f"Cached match is not the exact file, re-matching: {obfuscate_path(stash_path)}")
+                        match_cache.invalidate(library_name, stash_path)
+                        item = None
                 if item is not None:
                     log_info(f"Cache hit: {item.title}")
                     return (MatchConfidence.HIGH, item, [item])
@@ -313,46 +592,41 @@ def find_plex_items_with_confidence(
         log_warn(f"Title search failed: {e}")
 
     # Slow fallback: scan all items if title search found nothing
+    scanned_all = False
     if not candidates:
-        try:
+        if debug_logging:
+            log_info("[DEBUG] No title matches, falling back to full library scan")
+        candidates = _scan_library_by_filename(library, library_name, filename_lower, library_cache, debug_logging)
+        scanned_all = True
+
+    # Full-path matching: prefer the item whose full path is the Stash file.
+    # A title search can surface a same-named file in another folder while
+    # missing the right one, so when nothing matches exactly and Plex's paths
+    # are in the same tree as the expected ones, look through the whole
+    # library for the exact path before settling for a filename match. When
+    # the trees differ (no path map for a Docker setup, say) the paths can't
+    # be compared and the filename match stands, as before.
+    if candidates and full_path_matching:
+        expected = expected_plex_paths(stash_path, path_mappings)
+        exact = [c for c in candidates if item_matches_path(c, expected)]
+        candidate_paths = [p for c in candidates for p in _item_paths(c)]
+        comparable = paths_comparable(candidate_paths, expected)
+        if candidate_paths and not comparable:
+            _hint_path_map(stash_path, candidate_paths)
+        if not exact and not scanned_all and comparable:
             if debug_logging:
-                log_info("[DEBUG] No title matches, falling back to full library scan")
-            else:
-                log_debug(f"Fallback: scanning all items...")
-
-            # Check library_cache for all items
-            cached_items = None
-            if library_cache is not None:
-                cached_items = library_cache.get_library_items(library_name)
-
-            if cached_items is not None:
-                # Cache hit - match against cached data, then fetch actual items
-                log_debug(f"Library cache hit: {len(cached_items)} items")
-                for item_data in cached_items:
-                    if _cached_item_has_file(item_data, filename_lower, case_insensitive=True):
-                        # Found match in cache - fetch actual item
-                        try:
-                            actual_item = library.fetchItem(item_data['key'])
-                            if actual_item is not None:
-                                candidates.append(actual_item)
-                                log_info(f"Found (cached): {actual_item.title}")
-                        except Exception as e:
-                            log_debug(f"Failed to fetch cached item {item_data['key']}: {e}")
-            else:
-                # Cache miss - do actual library scan
-                all_items = library.all()
-                log_debug(f"Scanning {len(all_items)} items...")
-
-                # Cache the items for next time
-                if library_cache is not None:
-                    library_cache.set_library_items(library_name, all_items)
-
-                for item in all_items:
-                    if _item_has_file(item, filename_lower, exact=False, case_insensitive=True):
-                        candidates.append(item)
-                        log_info(f"Found: {item.title}")
-        except Exception as e:
-            log_warn(f"Scan failed: {e}")
+                log_info("[DEBUG] No exact path among title matches, scanning library for exact path")
+            exact = _scan_library_for_paths(library, library_name, expected, library_cache, debug_logging)
+        if exact:
+            if len(exact) == 1:
+                if debug_logging:
+                    log_info(f"[DEBUG] HIGH confidence exact-path match: {exact[0].title}")
+                else:
+                    log_debug(f"HIGH confidence exact-path match for {obfuscate_path(filename)}")
+                return (MatchConfidence.HIGH, exact[0], exact)
+            candidates = exact
+        elif debug_logging:
+            log_info("[DEBUG] No exact path match, using filename match")
 
     # Scoring logic
     if len(candidates) == 0:

@@ -91,6 +91,12 @@ class Stash2PlexConfig(BaseModel):
         default=True,
         description="Skip sync on low-confidence matches (safer). False = sync anyway with warning logged."
     )
+    full_path_matching: bool = Field(
+        default=True,
+        description="Prefer the Plex item whose full path is the Stash file (after plex_unmatched_path_map "
+                    "translation) over same-named files elsewhere, and update every library holding that "
+                    "file. False = match by filename only."
+    )
     preserve_plex_edits: bool = Field(
         default=False,
         description="Preserve manual Plex edits. True = only update empty fields, False = Stash always wins."
@@ -202,8 +208,8 @@ class Stash2PlexConfig(BaseModel):
     )
     plex_unmatched_path_map: Optional[str] = Field(
         default=None,
-        description="Optional path prefix mappings for split-path deployments. Used both by "
-                    "the Plex unmatched pre-filter and to translate the path used when "
+        description="Optional path prefix mappings for split-path deployments. Used for full-path "
+                    "matching, by the Plex unmatched pre-filter, and to translate the path used when "
                     "triggering a Plex scan on PlexNotFound. Format: '/plex/prefix=>/stash/prefix; /plex2=>/stash2'"
     )
 
@@ -312,7 +318,7 @@ class Stash2PlexConfig(BaseModel):
         return int(round(number))
 
     @field_validator(
-        'strict_matching', 'preserve_plex_edits',
+        'strict_matching', 'full_path_matching', 'preserve_plex_edits',
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline',
         'sync_date', 'sync_performers', 'sync_tags', 'sync_poster',
         'sync_background', 'sync_collection', 'trigger_plex_scan',
@@ -353,6 +359,7 @@ class Stash2PlexConfig(BaseModel):
             f"read_timeout={self.plex_read_timeout}s, "
             f"dlq_retention_days={self.dlq_retention_days}, "
             f"strict_matching={self.strict_matching}, "
+            f"full_path_matching={self.full_path_matching}, "
             f"preserve_plex_edits={self.preserve_plex_edits}, "
             f"job_delay_ms={self.job_delay_ms}"
         )

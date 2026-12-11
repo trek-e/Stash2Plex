@@ -110,6 +110,57 @@ These settings have no usable defaults and must be configured before Stash2Plex 
 
 ---
 
+### full_path_matching
+
+| Property | Value |
+|----------|-------|
+| Type | BOOLEAN |
+| Required | No |
+| Default | `true` |
+
+**Description:** Match scenes to Plex items by full file path, not just file name.
+
+**Behavior:**
+- **When true:** Plex items are first found by file name, then narrowed to the one whose full path is the Stash file. Paths are translated through [plex_unmatched_path_map](#plex_unmatched_path_map) when Plex and Stash see different paths.
+  - If the title search only found a same-named file in another folder, the library is searched for the exact path.
+  - A remembered match that turns out to be a same-named file in another folder is dropped and the scene is matched again.
+  - When the same file is in several configured libraries, each copy is updated instead of the match being treated as ambiguous.
+  - If no item has the exact path, matching falls back to file name, as before.
+  - Paths compare with either slash. When the Plex or the Stash path is a Windows path (a drive letter such as `D:\` or a network share such as `\\nas\media`), case is ignored, as Windows does: `D:\Media\Scene.mp4` and `d:\media\scene.mp4` are the same file. Two Linux paths must match exactly, since Linux treats `Scene.mp4` and `scene.mp4` as different files.
+  - Paths can only be compared when Plex's paths and the expected ones start with the same top folder (`/data/...` and `/data/...`, or `/mnt/...` after translation). If Plex mounts your media somewhere else and no path map says where, matching is by file name, as before, and no extra library searches are made. The log then says so once, with the path map rule to add when it can work one out from the two paths (for example `/mnt/media=>/data`).
+- **When false:** Match by file name only (the behaviour before this setting existed). Same-named files in different folders count as ambiguous matches.
+
+**Recommendation:** Keep `true`. Set `plex_unmatched_path_map` too if Plex and Stash mount your media at different paths.
+
+**Cost:** a library search for the exact path happens only when a filename match is in the wrong folder of the same tree, and uses the plugin's library cache when it has one.
+
+---
+
+### plex_unmatched_path_map
+
+| Property | Value |
+|----------|-------|
+| Type | STRING |
+| Required | No |
+| Default | (empty) |
+| Shown in Stash as | Plex Path Map |
+
+**Description:** Path prefix translations for when Plex and Stash see the same files under different paths (for example, separate Docker volume mounts).
+
+**Format:** `/plex/prefix=>/stash/prefix; /plex2=>/stash2`
+
+**Used by:** full path matching, the "missing from Plex" reconciliation pre-filter, and the path sent to Plex when triggering a scan.
+
+**Example:** Stash sees a pooled `/data` mount, and Plex sees the same files on two disks:
+
+```
+/mnt/disk1=>/data; /mnt/disk2=>/data
+```
+
+For full path matching every rule whose Stash prefix fits is tried, so both disks are checked. Prefixes are compared ignoring case when the path or the prefix is a Windows path, and exactly for Linux paths. Once a rule translates a path, the untranslated Stash path no longer counts as a match: a file Plex has at `/data/...` in this example is a different file.
+
+---
+
 ### preserve_plex_edits
 
 | Property | Value |
