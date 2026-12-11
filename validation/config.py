@@ -234,6 +234,11 @@ class Stash2PlexConfig(BaseModel):
         description="Replace file paths in logs with deterministic word substitutions for privacy"
     )
 
+    show_sync_buttons: bool = Field(
+        default=True,
+        description="Show the Sync to Plex buttons on scene pages and in scene lists"
+    )
+
     # Reconciliation settings
     reconcile_interval: str = Field(
         default="never",
@@ -442,6 +447,7 @@ class Stash2PlexConfig(BaseModel):
         'skip_not_found', 'collection_network', 'collection_details',
         'collection_text_posters', 'collection_sort_ignore_prefix',
         'debug_logging', 'obfuscate_paths', 'reconcile_missing',
+        'show_sync_buttons',
         mode='before'
     )
     @classmethod

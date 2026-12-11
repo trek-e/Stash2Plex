@@ -1,0 +1,13 @@
+/* Stash2Plex "Sync to Plex" buttons (ui/stash2plex-scene-sync.js). */
+
+/* Shown while scenes are selected in a list. */
+.s2p-selection-sync {
+  bottom: 1.5rem;
+  position: fixed;
+  right: 1.5rem;
+  z-index: 1030;
+}
+
+.s2p-selection-sync .btn {
+  box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.4);
+}

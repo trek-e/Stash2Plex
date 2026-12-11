@@ -45,6 +45,10 @@ Stash2Plex is a Stash plugin that automatically syncs scene metadata from Stash 
 
 ### Get Your Plex Token
 
+The easiest way: after installing, open **Settings > Plugins**, click **Settings**
+beside Stash2Plex and choose **Sign in with Plex**. The settings window then
+lists your servers and libraries to pick from. To find the token by hand:
+
 1. Open Plex Web App and sign in
 2. Open any item in your library
 3. Click the three-dot menu and select "Get Info"
@@ -124,6 +128,15 @@ files under different folders, set `plex_unmatched_path_map` so the two can be
 matched. Scenes in Stash that aren't in Plex at all are looked for only by
 Reconcile Library (Recent) and (Last 7 Days).
 
+### Syncing particular scenes
+
+To push one scene now, open it and click **Sync to Plex** (the sync icon in
+the toolbar, beside Organized). To push several, select them in any scene
+list and click **Sync N scenes to Plex** in the bottom corner. Either starts a
+background job, visible in Stash's job list, that queues those scenes even if
+they were synced before and then processes the queue. To hide both buttons,
+turn off `show_sync_buttons`.
+
 ## Documentation
 
 - [Installation Guide](docs/install.md) - Full setup instructions including Docker
@@ -148,6 +161,10 @@ Reconcile Library (Recent) and (Last 7 Days).
 > **Note:** PythonDepManager is recommended for automatic dependency management. If unavailable, Stash2Plex falls back to installing dependencies via pip using Stash's Python interpreter (with `--break-system-packages` for PEP 668 compatibility on modern Linux distros). If both methods fail, the error message shows the exact pip command to run manually.
 
 ## Settings Reference
+
+The **Settings** button beside Stash2Plex in **Settings > Plugins** opens a
+window with these settings grouped into tabs, Plex sign-in, a library picker
+and path map detection. See [Settings window](docs/config.md#settings-window).
 
 ### Core Settings
 

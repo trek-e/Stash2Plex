@@ -1719,6 +1719,10 @@ def handle_task(task_args: dict, stash=None):
         handle_library_sync(task_args.get('library'), stash)
         return
 
+    if mode == 'sync_scenes':
+        handle_scene_sync(task_args.get('scene_ids'), stash)
+        return
+
     # Sync tasks require Stash connection
     handle_bulk_sync(mode, stash)
 
@@ -1762,6 +1766,144 @@ def handle_library_sync(raw_names, stash):
                 return
     log_info(f"Syncing Plex library: {', '.join(names)}")
     handle_bulk_sync('all', stash, libraries=names)
+
+
+# Most scene IDs one sync_scenes run accepts, and how many it fetches per query.
+_MAX_SYNC_SCENE_IDS = 5000
+_SCENE_ID_CHUNK = 100
+
+
+def _parse_scene_ids(raw) -> list:
+    """Turn the scene_ids argument into a list of unique positive ints.
+
+    Accepts a list (what the UI sends), a single ID, or a comma-separated
+    string, so the mode can also be driven by hand. Order is kept; anything
+    that isn't a positive whole number is dropped.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = raw.split(',')
+    elif not isinstance(raw, (list, tuple)):
+        raw = [raw]
+    ids, seen = [], set()
+    for value in raw:
+        if isinstance(value, bool):
+            continue
+        try:
+            scene_id = int(str(value).strip())
+        except (TypeError, ValueError):
+            continue
+        if scene_id > 0 and scene_id not in seen:
+            seen.add(scene_id)
+            ids.append(scene_id)
+    return ids
+
+
+def _fetch_scenes_by_ids(scene_ids: list, stash) -> list:
+    """Fetch the given scenes with _BATCH_FRAGMENT, a bounded chunk at a time.
+
+    Stash fails a whole findScenes(ids:) query when any one ID doesn't exist
+    (a scene deleted since it was selected), so a chunk that fails is fetched
+    again one scene at a time; findScene returns null for a missing scene.
+    A lone ID (the scene page's button) goes straight to findScene.
+    """
+    many = f"""
+        query Stash2PlexScenesById($ids: [ID!], $filter: FindFilterType) {{
+            findScenes(ids: $ids, filter: $filter) {{
+                scenes {{ {_BATCH_FRAGMENT} }}
+            }}
+        }}
+    """
+    one = f"""
+        query Stash2PlexSceneById($id: ID!) {{
+            findScene(id: $id) {{ {_BATCH_FRAGMENT} }}
+        }}
+    """
+    scenes = []
+    for start in range(0, len(scene_ids), _SCENE_ID_CHUNK):
+        chunk = [str(i) for i in scene_ids[start:start + _SCENE_ID_CHUNK]]
+        if len(chunk) > 1:
+            try:
+                data = stash.call_GQL(many, {
+                    'ids': chunk,
+                    'filter': {'per_page': len(chunk), 'page': 1},
+                }) or {}
+                scenes.extend((data.get('findScenes') or {}).get('scenes') or [])
+                continue
+            except Exception as e:
+                log_debug(f"Sync to Plex: batch fetch failed ({e}); fetching {len(chunk)} scenes one by one")
+        for scene_id in chunk:
+            scene = (stash.call_GQL(one, {'id': scene_id}) or {}).get('findScene')
+            if scene:
+                scenes.append(scene)
+    return scenes
+
+
+def handle_scene_sync(raw_ids, stash):
+    """Queue specific scenes for a Plex sync, chosen in the Stash UI.
+
+    This is the "Sync to Plex" button: unlike the bulk modes it skips the
+    already-synced check, because the user asked for these scenes by hand.
+    The caller's usual queue drain then processes the jobs.
+    """
+    from validation.scene_extractor import extract_scene_metadata, get_scene_file_path
+
+    if not stash:
+        log_error("No Stash connection available")
+        return
+
+    scene_ids = _parse_scene_ids(raw_ids)
+    if not scene_ids:
+        log_warn("Sync to Plex: no valid scene IDs given")
+        return
+    if len(scene_ids) > _MAX_SYNC_SCENE_IDS:
+        log_warn(
+            f"Sync to Plex: {len(scene_ids)} scenes requested, syncing the first "
+            f"{_MAX_SYNC_SCENE_IDS}; run it again for the rest"
+        )
+        scene_ids = scene_ids[:_MAX_SYNC_SCENE_IDS]
+
+    try:
+        scenes = _fetch_scenes_by_ids(scene_ids, stash)
+    except Exception as e:
+        log_error(f"Sync to Plex: could not fetch scenes from Stash: {e}")
+        return
+
+    found = {str(s.get('id')) for s in scenes if s.get('id')}
+    not_found = [i for i in scene_ids if str(i) not in found]
+
+    queued = already_queued = no_file = 0
+    for scene in scenes:
+        scene_id = scene.get('id')
+        if not scene_id:
+            continue
+        file_path = get_scene_file_path(scene)
+        if not file_path:
+            no_file += 1
+            continue
+        job_data = extract_scene_metadata(scene)
+        job_data['path'] = file_path
+        # Not deduplicated against recently completed syncs: the user asked
+        # for these scenes again, so a sync in the last week doesn't count.
+        result = queue_manager.try_enqueue(
+            int(scene_id), "metadata", job_data, dedup_recently_completed=False)
+        if result.enqueued:
+            queued += 1
+        else:
+            already_queued += 1
+
+    noun = "scene" if queued == 1 else "scenes"
+    parts = []
+    if already_queued:
+        parts.append(f"{already_queued} already in queue")
+    if no_file:
+        parts.append(f"{no_file} without files")
+    if not_found:
+        shown = ", ".join(str(i) for i in not_found[:10])
+        more = f" and {len(not_found) - 10} more" if len(not_found) > 10 else ""
+        parts.append(f"{len(not_found)} not found in Stash ({shown}{more})")
+    log_info(f"Sync to Plex: queued {queued} {noun}" + (f" ({'; '.join(parts)})" if parts else ""))
 
 
 def handle_bulk_sync(mode: str, stash, libraries=None):
@@ -1961,6 +2103,30 @@ def is_scan_job_running(stash) -> bool:
     return is_scan_running(stash)
 
 
+def handle_settings_op(args: dict, input_data: dict) -> None:
+    """Answer a request from the settings window (ui/stash2plex-settings.js).
+
+    The window calls Stash's runPluginOperation; whatever is printed here is
+    what it gets back, as {"output": ...} or {"error": "..."}.
+    """
+    from plex.settings_ops import SettingsOpError, run
+
+    op = str(args.get("settings_op"))
+    conn = input_data.get("server_connection") or {}
+    stash_gql = None
+    if conn:
+        stash = DirectStashInterface(conn)
+        stash_gql = lambda query, variables=None: stash._gql(query, variables, timeout=60)  # noqa: E731
+    try:
+        result = run(op, args, stash_gql=stash_gql)
+        print(json.dumps({"output": result}))
+    except SettingsOpError as e:
+        print(json.dumps({"error": str(e)}))
+    except Exception as e:
+        log_error(f"Settings operation '{op}' failed: {e}")
+        print(json.dumps({"error": f"{op} failed: {e}"}))
+
+
 def main():
     """Main entry point for Stash plugin."""
     # Read input from stdin (Stash plugin protocol)
@@ -1975,6 +2141,11 @@ def main():
     # Check args first - for hooks, check if scan is running before heavy init
     args = input_data.get("args", {})
     is_hook = "hookContext" in args
+
+    # Settings window operations answer at once, without the queue or worker.
+    if isinstance(args, dict) and args.get("settings_op"):
+        handle_settings_op(args, input_data)
+        return
 
     # temp_stash holds the pre-created StashInterface for hook invocations so it
     # can be reused by extract_config_from_input() rather than opening a second
@@ -2012,10 +2183,18 @@ def main():
         _data_dir_for_guard = get_plugin_data_dir()
         _process_guard = ProcessGuard(_data_dir_for_guard)
         if not _process_guard.acquire():
-            log_trace(
-                f"Process concurrency cap reached ({_process_guard.max_processes}) — "
-                "exiting; existing process(es) will drain the queue"
-            )
+            msg = (f"Process concurrency cap reached ({_process_guard.max_processes}) — "
+                   "exiting; existing process(es) will drain the queue")
+            if is_hook:
+                log_trace(msg)
+            else:
+                # A task the user started (a button or Plugin Tasks) did
+                # nothing: say so where they will look.
+                mode = args.get('mode', '') if isinstance(args, dict) else ''
+                log_warn(
+                    f"Task '{mode}' not run: {_process_guard.max_processes} Stash2Plex "
+                    "processes are already running (the limit); try again when they finish"
+                )
             print(json.dumps({"output": "ok"}))
             return
         log_trace(f"Process slot {_process_guard._held_slot} acquired (pid={os.getpid()})")

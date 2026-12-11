@@ -529,3 +529,19 @@ class TestSyncToggles:
                 plex_token="valid_token_here",
                 sync_studio="invalid",
             )
+
+
+class TestShowSyncButtons:
+    def _config(self, **kw):
+        return Stash2PlexConfig(plex_url="http://test:32400", plex_token="valid_token_here", **kw)
+
+    def test_on_by_default(self):
+        assert self._config().show_sync_buttons is True
+
+    def test_unset_values_mean_on(self):
+        assert self._config(show_sync_buttons=None).show_sync_buttons is True
+        assert self._config(show_sync_buttons='').show_sync_buttons is True
+
+    def test_can_be_turned_off(self):
+        assert self._config(show_sync_buttons=False).show_sync_buttons is False
+        assert self._config(show_sync_buttons='false').show_sync_buttons is False
