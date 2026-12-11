@@ -1188,7 +1188,8 @@ class TestPosterStyle:
         assert self._upload(worker, 'crop', shot) == shot
 
     def test_unreadable_screenshot_is_uploaded_unchanged(self, worker):
-        assert self._upload(worker, 'fit', b'not an image') == b'not an image'
+        truncated = b'\x89PNG\r\n\x1a\n' + b'truncated'  # image magic, but undecodable
+        assert self._upload(worker, 'fit', truncated) == truncated
 
     def test_fit_without_pillow_warns_once_and_uploads_unchanged(self, worker):
         worker.config.poster_style = 'fit'
