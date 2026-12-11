@@ -3,10 +3,9 @@ name: Release
 on:
   push:
     tags:
-      # Only v1.5.x/v1.6.x tags trigger a release. v2.x.x work is not tagged in
+      # Only v1.* tags trigger a release. v2.* work is not tagged in
       # this range, so it cannot accidentally trigger a release from here.
-      - 'v1.5.*'
-      - 'v1.6.*'
+      - 'v1.*'
 
 permissions:
   contents: write
@@ -166,7 +165,7 @@ jobs:
       - name: Generate release notes
         id: notes
         run: |
-          PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${GITHUB_REF_NAME}$" | head -1)
+          PREV_TAG=$(git tag --sort=-v:refname 'v1.*' | grep -v "^${GITHUB_REF_NAME}$" | head -1)
           if [ -n "$PREV_TAG" ]; then
             NOTES=$(git log --pretty=format:"- %s" "${PREV_TAG}..${GITHUB_REF_NAME}" -- '*.py' '*.yml' ':!tests/' ':!.github/' | grep -v "^- chore:" || true)
           fi
