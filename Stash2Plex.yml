@@ -11,15 +11,17 @@ exec:
 interface: raw
 
 # Settings window: a "Settings" button beside Stash2Plex in Settings > Plugins.
+# "Sync to Plex" buttons: on a scene's page, and for the selected scenes in a list.
 ui:
   javascript:
     - ui/stash2plex-settings.js
+    - ui/stash2plex-scene-sync.js
   css:
     - ui/stash2plex-settings.css
+    - ui/stash2plex-scene-sync.css
   csp:
     connect-src:
       - https://plex.tv
-
 hooks:
   - name: Sync Scene to Plex
     description: Syncs scene metadata to Plex when a scene is manually updated
@@ -202,6 +204,10 @@ settings:
   obfuscate_paths:
     displayName: "Obfuscate Paths in Logs"
     description: "Replace file paths in logs with random word substitutions to protect privacy when sharing logs"
+    type: BOOLEAN
+  show_sync_buttons:
+    displayName: "Show Sync to Plex Buttons"
+    description: "Show the Sync to Plex button on scene pages and the Sync N scenes to Plex button in scene lists (default: true; turn off to hide them)"
     type: BOOLEAN
   reconcile_interval:
     displayName: "Auto-Reconciliation Interval"
