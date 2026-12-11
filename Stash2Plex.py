@@ -505,8 +505,9 @@ def extract_config_from_input(input_data: dict, existing_stash=None) -> dict:
 
 
 # --- Optional dependencies: useful, never fatal ---
-# Pillow builds studio logo and name posters for collections. Without it,
-# collections keep Plex's own poster. It is installed only by task runs (never
+# Pillow builds 'fit' scene posters and studio logo or name posters for
+# collections. Without it, screenshots go up as they are and collections keep
+# Plex's own poster. It is installed only by task runs (never
 # by hooks, which must stay quick) and only when a setting needs it. A failed
 # install is retried once a day, not on every run, since each attempt can take
 # a while.
@@ -517,11 +518,11 @@ _OPTIONAL_RETRY_SECONDS = 24 * 3600
 
 def _needs_optional_deps(cfg) -> bool:
     """True if the settings use something that needs the optional packages."""
-    return bool(
-        getattr(cfg, 'sync_master', True)
-        and getattr(cfg, 'sync_collection', True)
-        and getattr(cfg, 'collection_details', True)
-    )
+    if not getattr(cfg, 'sync_master', True):
+        return False
+    fit_posters = getattr(cfg, 'sync_poster', True) and getattr(cfg, 'poster_style', 'fit') == 'fit'
+    collection_art = getattr(cfg, 'sync_collection', True) and getattr(cfg, 'collection_details', True)
+    return bool(fit_posters or collection_art)
 
 
 def _install_optional_deps(data_dir: str) -> None:
@@ -548,7 +549,7 @@ def _install_optional_deps(data_dir: str) -> None:
             _f.write(_pkgs)
     except OSError:
         pass
-    log_info(f"Installing optional package(s) for collection posters: {_pkgs}")
+    log_info(f"Installing optional package(s) for posters: {_pkgs}")
     try:
         from PythonDepManager import ensure_import as _ensure_import
         _ensure_import(*[f"{imp}:{pip}" for imp, pip in missing])
@@ -571,8 +572,8 @@ def _install_optional_deps(data_dir: str) -> None:
     if missing:
         _pkgs = ' '.join(p for _, p in missing)
         log_warn(
-            f"Optional package(s) {_pkgs} could not be installed, so collections "
-            f"keep Plex's own poster. Trying again in a day. To add them now, run: "
+            f"Optional package(s) {_pkgs} could not be installed, so posters are "
+            f"uploaded without reshaping. Trying again in a day. To add them now, run: "
             f"{sys.executable} -m pip install --break-system-packages {_pkgs}"
         )
         return

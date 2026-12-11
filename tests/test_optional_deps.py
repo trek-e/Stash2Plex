@@ -14,7 +14,8 @@ PILLOW = [("PIL", "Pillow>=10.1.0")]
 
 
 def settings(**overrides):
-    values = dict(sync_master=True, sync_collection=True, collection_details=True)
+    values = dict(sync_master=True, sync_poster=True, poster_style='fit',
+                  sync_collection=True, collection_details=True)
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -24,11 +25,16 @@ class TestNeedsOptionalDeps:
     def test_defaults_need_pillow(self):
         assert _needs_optional_deps(settings()) is True
 
-    def test_not_without_collection_details(self):
-        assert _needs_optional_deps(settings(collection_details=False)) is False
+    def test_crop_posters_and_no_collection_details(self):
+        assert _needs_optional_deps(settings(poster_style='crop', collection_details=False)) is False
 
-    def test_not_without_collections(self):
-        assert _needs_optional_deps(settings(sync_collection=False)) is False
+    def test_fit_posters_alone(self):
+        assert _needs_optional_deps(settings(collection_details=False)) is True
+        assert _needs_optional_deps(settings(collection_details=False, sync_poster=False)) is False
+
+    def test_collection_details_alone(self):
+        assert _needs_optional_deps(settings(poster_style='crop')) is True
+        assert _needs_optional_deps(settings(poster_style='crop', sync_collection=False)) is False
 
     def test_nothing_without_sync_master(self):
         assert _needs_optional_deps(settings(sync_master=False)) is False
@@ -135,7 +141,7 @@ class TestInitializeInstallsOnlyForTasks:
         init_env.assert_not_called()
 
     def test_not_needed_by_the_settings(self, init_env):
-        config = dict(self.CONFIG, collection_details=False)
+        config = dict(self.CONFIG, poster_style='crop', collection_details=False)
         assert Stash2Plex.initialize(config, start_worker=True)
         init_env.assert_not_called()
 

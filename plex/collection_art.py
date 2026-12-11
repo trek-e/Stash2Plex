@@ -1,14 +1,16 @@
 """
 Poster images built from Stash artwork.
 
-Plex shows posters at 2:3. Stash gives studio logos of any shape, which Plex
-crops to fill the frame. The helpers here make 2:3 JPEGs instead:
+Plex shows posters at 2:3. Stash gives landscape screenshots and studio logos
+of any shape, which Plex crops to fill the frame. The helpers here make 2:3
+JPEGs instead:
 
+- fit_poster: the whole screenshot over a blurred, darkened copy of itself.
 - logo_poster: a studio logo centred on a solid card.
 - text_card: a name written on a solid card, for studios without a usable logo.
 
 Pillow is an optional dependency. When it cannot be imported, available()
-returns False and collections keep Plex's own poster.
+returns False and callers fall back to the unmodified image (or no poster).
 Every builder returns None when it can't make an image (unreadable input such
 as an SVG logo, no font with the name's letters, an image too large to
 decode), and never raises.
@@ -18,7 +20,7 @@ import hashlib
 import io
 from typing import Optional
 
-Image = ImageDraw = ImageFont = ImageOps = None
+Image = ImageDraw = ImageFilter = ImageFont = ImageOps = None
 _PIL_ERROR: Optional[str] = 'not loaded'
 
 
@@ -27,11 +29,11 @@ def refresh() -> bool:
 
     Called at import, and again after Pillow is installed while running.
     """
-    global Image, ImageDraw, ImageFont, ImageOps, _PIL_ERROR
+    global Image, ImageDraw, ImageFilter, ImageFont, ImageOps, _PIL_ERROR
     if _PIL_ERROR is None:
         return True
     try:
-        from PIL import Image, ImageDraw, ImageFont, ImageOps  # noqa: F811
+        from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps  # noqa: F811
         _PIL_ERROR = None
     except ImportError as e:  # pragma: no cover - exercised only without Pillow
         _PIL_ERROR = str(e)
@@ -45,6 +47,11 @@ from shared.log import create_logger
 log_trace, log_debug, log_info, log_warn, log_error = create_logger("Art")
 
 POSTER_SIZE = (1000, 1500)
+
+# Fit posters' backdrop blur, in poster pixels, and how much smaller the
+# backdrop is drawn before it is blurred.
+_BLUR_RADIUS = 40
+_BLUR_SCALE = 4
 
 # Dark, muted backgrounds that white text and most logos read well on.
 _PALETTE = (
@@ -102,6 +109,43 @@ def _scaled(img, box, max_scale: Optional[float] = None):
     if max_scale is not None:
         scale = min(scale, max_scale)
     return img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+
+
+# How much of fit_poster's blurred backdrop shows, in percent: 0 is black, 100
+# is the blurred screenshot at full brightness.
+DEFAULT_BACKDROP_VISIBILITY = 25
+
+
+def fit_poster(data: bytes, size=POSTER_SIZE,
+               visibility: float = DEFAULT_BACKDROP_VISIBILITY) -> Optional[bytes]:
+    """The whole image centred on a blurred, darkened copy of itself.
+
+    visibility is the backdrop's brightness in percent (0 black, 100 as bright
+    as the screenshot).
+    """
+    shot = _open(data, size)
+    if shot is None:
+        return None
+    try:
+        shot = shot.convert('RGB')
+        # The backdrop is blurred at a quarter of the size and scaled up:
+        # the same look (it is heavily blurred and darkened anyway) for a
+        # fraction of the work.
+        small = (max(1, size[0] // _BLUR_SCALE), max(1, size[1] // _BLUR_SCALE))
+        bg = ImageOps.fit(shot, small, Image.BILINEAR) \
+            .filter(ImageFilter.GaussianBlur(_BLUR_RADIUS / _BLUR_SCALE)) \
+            .resize(size, Image.BICUBIC)
+        visibility = min(100.0, max(0.0, float(visibility)))
+        bg = Image.blend(Image.new('RGB', size, 'black'), bg, visibility / 100)
+        # Scale the screenshot to the poster's width (or height, if it's
+        # tall), enlarging small screenshots too, so it never sits as a
+        # postage stamp.
+        fg = _scaled(shot, size)
+        bg.paste(fg, ((size[0] - fg.width) // 2, (size[1] - fg.height) // 2))
+        return _to_jpeg(bg)
+    except Exception as e:
+        log_debug(f"Could not build fit poster: {e}")
+        return None
 
 
 def logo_poster(data: bytes, name: str, size=POSTER_SIZE, margin: int = 80) -> Optional[bytes]:

@@ -1755,7 +1755,8 @@ class SyncWorker:
                 log_trace("Preserving existing Plex poster (preserve_plex_edits=True)")
             else:
                 self._upload_image(
-                    plex_item, data['poster_url'], plex_item.uploadPoster, 'poster', result, _dbg)
+                    plex_item, data['poster_url'], plex_item.uploadPoster, 'poster', result, _dbg,
+                    transform=self._poster_transform())
 
         background_url = data.get('background_url')
         if is_stash_scene_preview_url(background_url):
@@ -2000,7 +2001,23 @@ class SyncWorker:
             result.add_warning('performers', e)
             return False
 
-    def _upload_image(self, plex_item, url: str, upload_fn, field_name: str, result, _dbg: bool):
+    def _poster_transform(self):
+        """The function that turns a screenshot into a poster, or None to upload it as is."""
+        if getattr(self.config, 'poster_style', 'fit') != 'fit':
+            return None
+        from plex import collection_art
+        if not collection_art.available():
+            if not getattr(self, '_warned_no_pillow', False):
+                log_warn("poster_style is 'fit' but Pillow is not installed; "
+                         "uploading screenshots as they are (Plex will crop them)")
+                self._warned_no_pillow = True
+            return None
+        visibility = getattr(self.config, 'poster_backdrop_visibility',
+                             collection_art.DEFAULT_BACKDROP_VISIBILITY)
+        return lambda data: collection_art.fit_poster(data, visibility=visibility)
+
+    def _upload_image(self, plex_item, url: str, upload_fn, field_name: str, result, _dbg: bool,
+                      transform=None):
         """Download image from Stash and upload to Plex.
 
         Args:
@@ -2010,6 +2027,8 @@ class SyncWorker:
             field_name: Field name for result tracking ('poster' or 'background')
             result: PartialSyncResult to record outcome
             _dbg: Debug logging flag
+            transform: Optional function from image bytes to new image bytes
+                (None when it can't read them, and the original is uploaded)
         """
         try:
             if _dbg:
@@ -2024,6 +2043,12 @@ class SyncWorker:
                 log_warn(f" Not uploading {field_name}: Stash returned {what}, not an image (url={safe_url})")
                 result.add_warning(field_name, ValueError(f"Stash returned {what}, not an image"))
             elif image_data:
+                if transform is not None:
+                    transformed = transform(image_data)
+                    if transformed:
+                        image_data = transformed
+                    else:
+                        log_debug(f"Could not reshape {field_name} image, uploading it unchanged")
                 kind = image_kind(image_data)
                 if kind not in _PLEX_SAFE_IMAGE_KINDS:
                     converted = to_jpeg(image_data)
