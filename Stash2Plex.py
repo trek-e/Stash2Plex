@@ -1754,6 +1754,30 @@ def is_scan_job_running(stash) -> bool:
     return is_scan_running(stash)
 
 
+def handle_settings_op(args: dict, input_data: dict) -> None:
+    """Answer a request from the settings window (ui/stash2plex-settings.js).
+
+    The window calls Stash's runPluginOperation; whatever is printed here is
+    what it gets back, as {"output": ...} or {"error": "..."}.
+    """
+    from plex.settings_ops import SettingsOpError, run
+
+    op = str(args.get("settings_op"))
+    conn = input_data.get("server_connection") or {}
+    stash_gql = None
+    if conn:
+        stash = DirectStashInterface(conn)
+        stash_gql = lambda query, variables=None: stash._gql(query, variables, timeout=60)  # noqa: E731
+    try:
+        result = run(op, args, stash_gql=stash_gql)
+        print(json.dumps({"output": result}))
+    except SettingsOpError as e:
+        print(json.dumps({"error": str(e)}))
+    except Exception as e:
+        log_error(f"Settings operation '{op}' failed: {e}")
+        print(json.dumps({"error": f"{op} failed: {e}"}))
+
+
 def main():
     """Main entry point for Stash plugin."""
     # Read input from stdin (Stash plugin protocol)
@@ -1768,6 +1792,11 @@ def main():
     # Check args first - for hooks, check if scan is running before heavy init
     args = input_data.get("args", {})
     is_hook = "hookContext" in args
+
+    # Settings window operations answer at once, without the queue or worker.
+    if isinstance(args, dict) and args.get("settings_op"):
+        handle_settings_op(args, input_data)
+        return
 
     # temp_stash holds the pre-created StashInterface for hook invocations so it
     # can be reused by extract_config_from_input() rather than opening a second

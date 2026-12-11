@@ -10,6 +10,16 @@ exec:
 
 interface: raw
 
+# Settings window: a "Settings" button beside Stash2Plex in Settings > Plugins.
+ui:
+  javascript:
+    - ui/stash2plex-settings.js
+  css:
+    - ui/stash2plex-settings.css
+  csp:
+    connect-src:
+      - https://plex.tv
+
 hooks:
   - name: Sync Scene to Plex
     description: Syncs scene metadata to Plex when a scene is manually updated
