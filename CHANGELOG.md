@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **False Release Date Warnings**: The after-sync check now compares the date Plex reports with the date that was sent. Before, it compared Plex's date-and-time with a plain date and warned on every scene that has a release date.
 - **Tag and Performer Names Ignore Case**: Plex matches tag and performer names without regard to case and keeps the spelling it already has, so a Stash tag `Pool Party` links to an existing Plex `Pool party`. Sync now compares names the same way. It no longer rewrites an unchanged list, warns that a tag is missing when only its case differs, or removes a name that differs only in case. Names that differ only in case are sent once.
+
 ## [1.6.11] - 2026-05-09
 
 ### Fixed
