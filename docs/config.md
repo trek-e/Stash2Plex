@@ -477,6 +477,22 @@ These settings are not exposed in the Stash UI but are recognized by the code. A
 
 ---
 
+### db_maintenance_interval_days
+
+| Property | Value |
+|----------|-------|
+| Type | NUMBER |
+| Default | `7` |
+| Range | `0`-`365` |
+
+**Description:** Days between automatic database maintenance runs. `0` disables the automatic runs; the **Database Maintenance** task still works on demand.
+
+**What it does:** Deletes acked queue rows older than 7 days and failed queue rows older than `dlq_retention_days`, removes old DLQ entries, expires and trims the Plex and match caches, deletes leftover pre-v1.6.18 `cache/cache` and `cache/match_cache` folders, then compacts the databases (`VACUUM`) only when at least 10 MB and 25% of a file is free space and the disk has room. Pending and in-progress jobs are never touched.
+
+**When it runs:** Only from tasks, never from hooks: after a `Process Queue` drain (and after the auto-reconcile check) once the interval has passed. It skips quietly when another Stash2Plex process is draining the queue or running.
+
+---
+
 ## Debug & Privacy Settings
 
 ### debug_logging

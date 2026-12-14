@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Database Maintenance**: A **Database Maintenance** task (`db_maintenance`) and a weekly automatic run (setting `db_maintenance_interval_days`, default 7, `0` = manual only) that prune acked (older than 7 days) and failed (older than `dlq_retention_days`) queue rows, old DLQ entries and expired cache entries, remove leftover pre-v1.6.18 `cache/cache` and `cache/match_cache` folders, and `VACUUM` the queue and DLQ databases when at least 10 MB and 25% is free space and the disk has room. It skips when another Stash2Plex process is busy and never runs from hooks. Fixes `queue/data.db` and `dlq.db` growing without bound.
+
 ## [1.7.0] - 2026-12-11
 
 ### Added

@@ -1182,6 +1182,58 @@ def handle_process_queue():
         traceback.print_exc()
 
 
+def handle_db_maintenance(force: bool = True, scheduler=None):
+    """Prune old queue/DLQ/cache data and compact the SQLite databases.
+
+    Runs only from tasks (never hooks). Skips cleanly when another Stash2Plex
+    process holds the worker lock or is alive.
+    """
+    try:
+        data_dir = get_plugin_data_dir()
+
+        # Release the exclusion lock the background worker took at startup;
+        # otherwise maintenance would block on this process's own lock.
+        if worker:
+            worker.stop()
+
+        from sync_queue.maintenance import run_db_maintenance
+        retention = config.dlq_retention_days if config else 30
+        result = run_db_maintenance(
+            data_dir,
+            dlq_retention_days=retention,
+            queue_manager=queue_manager,
+            process_guard=_process_guard,
+        )
+        if scheduler is not None:
+            scheduler.record_result(result)
+        if not result.ran:
+            log_info(result.summary())
+        return result
+    except Exception as e:
+        log_error(f"Database maintenance failed: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+def maybe_run_db_maintenance():
+    """Run database maintenance if the configured interval has elapsed.
+
+    Called only for tasks, after the Process Queue drain and
+    maybe_auto_reconcile(). db_maintenance_interval_days == 0 disables it.
+    """
+    if not config or getattr(config, 'db_maintenance_interval_days', 0) <= 0:
+        return
+    try:
+        data_dir = get_plugin_data_dir()
+        from sync_queue.maintenance import MaintenanceScheduler
+        scheduler = MaintenanceScheduler(data_dir)
+        if scheduler.claim_if_due(config.db_maintenance_interval_days):
+            log_info("Auto database maintenance: interval trigger")
+            handle_db_maintenance(scheduler=scheduler)
+    except Exception as e:
+        log_warn(f"Auto database maintenance check failed: {e}")
+
+
 def handle_reconcile(scope: str):
     """
     Run gap detection and enqueue discovered gaps for sync.
@@ -1681,6 +1733,12 @@ def handle_health_check():
         traceback.print_exc()
 
 
+# Task modes that drain the queue; scheduled db maintenance piggybacks on them.
+_DB_MAINTENANCE_PIGGYBACK_MODES = {
+    'process_queue', 'reconcile_all', 'reconcile_recent',
+    'reconcile_missing_metadata', 'reconcile_7days',
+}
+
 # Dispatch table for management modes (no Stash connection needed)
 _MANAGEMENT_HANDLERS = {
     'queue_status': lambda args: handle_queue_status(),
@@ -1689,6 +1747,7 @@ _MANAGEMENT_HANDLERS = {
     'clear_dlq': lambda args: handle_clear_dlq(),
     'purge_dlq': lambda args: handle_purge_dlq(args.get('days', 30)),
     'process_queue': lambda args: handle_process_queue(),
+    'db_maintenance': lambda args: handle_db_maintenance(),
     'reconcile_all': lambda args: handle_reconcile('all'),
     'reconcile_recent': lambda args: handle_reconcile('recent'),
     'reconcile_missing_metadata': lambda args: handle_reconcile('missing_metadata'),
@@ -2245,6 +2304,11 @@ def main():
             import traceback
             traceback.print_exc()
 
+    # Scheduled database maintenance: tasks only (never hooks), and only after
+    # a task that drained the queue and released the worker lock.
+    if not is_hook and args.get("mode") in _DB_MAINTENANCE_PIGGYBACK_MODES:
+        maybe_run_db_maintenance()
+
     # Give worker time to process pending jobs before exiting
     # Worker thread is daemon, so it dies when main process exits
     # Skip for hooks — Stash blocks the save until the plugin exits, so waiting
@@ -2252,7 +2316,7 @@ def main():
     # task invocation or via 'Process Queue'.
     # Skip for management tasks that don't enqueue work
     # Skip if worker lock was not acquired (another process is draining)
-    management_modes = {'clear_queue', 'clear_dlq', 'purge_dlq', 'queue_status', 'process_queue', 'reconcile_all', 'reconcile_recent', 'reconcile_missing_metadata', 'reconcile_7days', 'health_check', 'outage_summary', 'recover_outage_jobs', 'retry_not_found'}
+    management_modes = {'clear_queue', 'clear_dlq', 'purge_dlq', 'queue_status', 'process_queue', 'db_maintenance', 'reconcile_all', 'reconcile_recent', 'reconcile_missing_metadata', 'reconcile_7days', 'health_check', 'outage_summary', 'recover_outage_jobs', 'retry_not_found'}
     task_mode = args.get("mode", "") if not is_hook else ""
     if is_hook:
         # Hooks: return immediately after enqueue. Worker drain happens on tasks.
