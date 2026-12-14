@@ -8,7 +8,7 @@ Sync metadata from Stash to Plex with queue-based reliability.
 
 ## Overview
 
-Stash2Plex is a Stash plugin that automatically syncs scene metadata from Stash to Plex. When you update a scene in Stash (title, studio, performers, tags), Stash2Plex queues the change and syncs it to the matching item in your Plex library.
+Stash2Plex is a Stash plugin that automatically syncs scene metadata from Stash to Plex. When a scene is identified in Stash, or when you click **Sync to Plex** or run a sync task, Stash2Plex queues the metadata (title, studio, performers, tags) and syncs it to the matching item in your Plex library.
 
 **Key features:**
 
@@ -39,7 +39,7 @@ Stash2Plex is a Stash plugin that automatically syncs scene metadata from Stash 
 
 **Prerequisites:**
 
-- Stash running (any recent version)
+- Stash v0.32 or later running
 - Plex Media Server running and accessible from Stash
 - Your Plex authentication token
 
@@ -90,14 +90,14 @@ Alternatively, see [Plex's official guide](https://support.plex.tv/articles/2040
 
 5. **Test the sync:**
 
-   - Edit any scene in Stash (change the title slightly)
-   - Check Plex within 30 seconds - the title should update
+   - Open a scene and click **Sync to Plex** in the toolbar
+   - Check Plex: the title, studio and performers should match Stash
 
 That's it! Stash2Plex is now syncing metadata from Stash to Plex.
 
 ## How It Works
 
-1. **Hook triggers** - When you update a scene in Stash, Stash2Plex receives a hook event
+1. **Hook triggers** - When a scene is **identified**, the `Scene.Update.Post` hook fires. Ordinary manual edits are not auto-synced; use **Sync to Plex** or a task
 2. **Job queued** - The sync job is saved to a SQLite-backed persistent queue
 3. **Worker syncs** - Background worker matches the scene to Plex and applies metadata
 4. **Retry on failure** - If Plex is down, the job retries with exponential backoff
@@ -105,7 +105,7 @@ That's it! Stash2Plex is now syncing metadata from Stash to Plex.
 
 ## Plugin Tasks
 
-Stash2Plex provides 10 tasks accessible from **Settings > Plugins > Stash2Plex**:
+Stash2Plex provides these tasks accessible from **Settings > Plugins > Stash2Plex**:
 
 | Task | Description |
 |------|-------------|
@@ -119,6 +119,12 @@ Stash2Plex provides 10 tasks accessible from **Settings > Plugins > Stash2Plex**
 | **Reconcile Library (All)** | Detect and queue metadata gaps for every scene whose file is in Plex |
 | **Reconcile Library (Recent)** | Detect and queue metadata gaps for scenes updated in 24 hours |
 | **Reconcile Library (Last 7 Days)** | Detect and queue metadata gaps for scenes updated in 7 days |
+| **Reconcile Missing Metadata Only** | Queue only scenes whose Plex item is unmatched |
+| **Database Maintenance** | Prune old rows and compact databases (also runs weekly, `db_maintenance_interval_days: 7`) |
+| **Clear Match Cache** | Force fresh Plex lookups |
+| **Retry Not-Found Entries** | Re-queue DLQ entries for scenes Plex had not scanned yet |
+| **Recover Outage Jobs** | Re-queue jobs that failed during a Plex outage |
+| **Health Check** / **Outage Summary Report** | Check Plex connectivity; show outage history |
 
 The tasks that cover a whole library (Sync All Scenes, Reconcile Library
 (All), Reconcile Missing Metadata Only) start from the list of files in your
@@ -135,19 +141,26 @@ the toolbar, beside Organized). To push several, select them in any scene
 list and click **Sync N scenes to Plex** in the bottom corner. Either starts a
 background job, visible in Stash's job list, that queues those scenes even if
 they were synced before and then processes the queue. To hide both buttons,
-turn off `show_sync_buttons`.
+turn off `show_sync_buttons`. In the Settings window, **Sync now** beside a
+library syncs just that library.
+
+In Stash v0.32+ the **Settings > Plugins** list is collapsible, filterable and
+sorted alphabetically: filter for `Stash2Plex`, expand it, then click
+**Settings**. After upgrading Stash, reload plugins and hard-refresh the browser.
 
 ## Documentation
 
-- [Installation Guide](docs/install.md) - Full setup instructions including Docker
-- [Configuration Reference](docs/config.md) - All settings explained
-- [Troubleshooting](docs/troubleshoot.md) - Common issues and solutions
-- [Architecture](docs/ARCHITECTURE.md) - System design and data flow
+- [Tutorial: your first sync](docs/tutorials/first-sync.md)
+- [Install and upgrade](docs/how-to/install-and-upgrade.md)
+- [Configure path mapping](docs/how-to/configure-path-mapping.md)
+- [Troubleshoot](docs/how-to/troubleshoot.md)
+- [Configuration reference](docs/reference/configuration.md) - All settings explained
+- [Architecture](docs/explanation/architecture.md) - System design and data flow
 - [Changelog](CHANGELOG.md) - Version history
 
 ## Requirements
 
-- **Stash** - Any recent version
+- **Stash** - v0.32 or later
 - **Plex Media Server** - Any recent version
 - **Python 3.9+** - Required by Stash
 - **Python dependencies** - Installed automatically via PythonDepManager or pip:
@@ -164,7 +177,7 @@ turn off `show_sync_buttons`.
 
 The **Settings** button beside Stash2Plex in **Settings > Plugins** opens a
 window with these settings grouped into tabs, Plex sign-in, a library picker
-and path map detection. See [Settings window](docs/config.md#settings-window).
+and path map detection. See [Settings window](docs/reference/configuration.md#settings-window).
 
 ### Core Settings
 
@@ -218,7 +231,7 @@ Control which metadata fields sync from Stash to Plex. All `sync_*` settings are
 | `poster_style` | string | `fit` | Scene posters: `fit` (whole screenshot) or `crop` |
 | `poster_backdrop_visibility` | number | `25` | With `fit`, how much of the blurred backdrop shows, 0–100% |
 
-See [Configuration Reference](docs/config.md) for detailed documentation of all settings.
+See [Configuration Reference](docs/reference/configuration.md) for detailed documentation of all settings.
 
 ## Contributing
 

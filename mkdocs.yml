@@ -17,6 +17,9 @@ plugins:
           paths: [.]
           options:
             docstring_style: google
+            docstring_options:
+              warn_unknown_params: false
+              warn_missing_types: false
             show_source: true
             show_root_heading: true
             show_root_full_path: false
@@ -25,17 +28,28 @@ plugins:
 
 nav:
   - Home: index.md
-  - User Guide:
-    - Installation: install.md
-    - Configuration: config.md
-    - Troubleshooting: troubleshoot.md
-  - Architecture: ARCHITECTURE.md
-  - API Reference:
-    - Overview: api/index.md
-    - sync_queue: api/sync_queue.md
-    - validation: api/validation.md
-    - plex: api/plex.md
-    - worker: api/worker.md
+  - Tutorials:
+    - Your First Sync: tutorials/first-sync.md
+  - How-to Guides:
+    - Install and Upgrade: how-to/install-and-upgrade.md
+    - Configure Path Mapping: how-to/configure-path-mapping.md
+    - Customize Metadata and Collections: how-to/customize-metadata-and-collections.md
+    - Reconcile and Recover: how-to/reconcile-and-recover.md
+    - Maintain Databases: how-to/maintain-databases.md
+    - Troubleshoot: how-to/troubleshoot.md
+  - Reference:
+    - Configuration: reference/configuration.md
+    - Tasks and UI: reference/tasks-and-ui.md
+    - Data and Environment: reference/data-and-environment.md
+    - API Overview: reference/api/index.md
+    - sync_queue: reference/api/sync_queue.md
+    - validation: reference/api/validation.md
+    - plex: reference/api/plex.md
+    - worker: reference/api/worker.md
+    - reconciliation: reference/api/reconciliation.md
+  - Explanation:
+    - Architecture: explanation/architecture.md
+    - Matching and Sync Lifecycle: explanation/matching-and-sync-lifecycle.md
 
 markdown_extensions:
   - admonition

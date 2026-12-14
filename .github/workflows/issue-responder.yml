@@ -39,7 +39,7 @@ jobs:
               response += `2. **Python path mismatch** — Your terminal's \`pip\` may install to a different Python than Stash uses. Check the error message for the exact pip command with the correct Python path\n`;
               response += `3. **Windows "Python not found"** — Disable the Microsoft Store alias: Settings > Apps > Advanced app settings > App execution aliases > turn off "python.exe" and "python3.exe"\n`;
               response += `4. **PEP 668 / "externally managed"** — Stash2Plex v1.2.7+ handles this automatically. If on an older version, add \`--break-system-packages\` to the pip command\n\n`;
-              response += `See the [Troubleshooting Guide](https://github.com/trek-e/Stash2Plex/blob/main/docs/troubleshoot.md#issue-1-missing-dependencies-modulenotfounderror) for full details.\n`;
+              response += `See the [Troubleshooting Guide](https://github.com/trek-e/Stash2Plex/blob/main/docs/how-to/troubleshoot.md#missing-dependencies-modulenotfounderror) for full details.\n`;
             }
 
             if (isAuth) {
@@ -57,7 +57,7 @@ jobs:
               response += `1. **Verify Plex URL** — Default is \`http://localhost:32400\`. If Stash runs in Docker, use \`http://host.docker.internal:32400\` or the container name\n`;
               response += `2. **Check Plex is running** — Can you access Plex Web at the same URL from the machine running Stash?\n`;
               response += `3. **Circuit breaker** — If you see "circuit breaker OPENED", Stash2Plex detected 5+ consecutive failures and paused automatically. It recovers after 60 seconds once Plex is reachable again\n\n`;
-              response += `See the [Troubleshooting Guide](https://github.com/trek-e/Stash2Plex/blob/main/docs/troubleshoot.md#issue-9-circuit-breaker-opened) for details.\n`;
+              response += `See the [Troubleshooting Guide](https://github.com/trek-e/Stash2Plex/blob/main/docs/how-to/troubleshoot.md#circuit-breaker-opened) for details.\n`;
             }
 
             if (isMatching) {
@@ -67,7 +67,7 @@ jobs:
               response += `2. **Set \`plex_library\`** — Specify the exact Plex library name to search (e.g., \`Movies\`)\n`;
               response += `3. **Path mismatch** — Stash and Plex must see files at the same path. In Docker, mount media to the **same internal path** in both containers\n`;
               response += `4. **Multiple matches** — If \`strict_matching\` is enabled (default), ambiguous filenames are skipped. Set to \`false\` to use first match, or rename files to be unique\n\n`;
-              response += `See the [Troubleshooting Guide](https://github.com/trek-e/Stash2Plex/blob/main/docs/troubleshoot.md#issue-3-no-plex-match-found) for details.\n`;
+              response += `See the [Troubleshooting Guide](https://github.com/trek-e/Stash2Plex/blob/main/docs/how-to/troubleshoot.md#no-plex-match-found) for details.\n`;
             }
 
             if (isDocker && !isMatching) {
@@ -76,7 +76,7 @@ jobs:
               response += `1. **Path mapping** — Both Stash and Plex containers must mount media at the **same internal path** (e.g., both use \`/media\`)\n`;
               response += `2. **Plex URL** — Use the container name (e.g., \`http://plex:32400\`) or \`http://host.docker.internal:32400\`, not \`localhost\`\n`;
               response += `3. **Dependencies** — Run pip commands **inside** the Stash container: \`docker exec -it stash /bin/sh\`, then run the pip command from the error message\n\n`;
-              response += `See the [Docker Path Mapping](https://github.com/trek-e/Stash2Plex/blob/main/docs/troubleshoot.md#docker-path-mapping-issues) guide.\n`;
+              response += `See the [Docker Path Mapping](https://github.com/trek-e/Stash2Plex/blob/main/docs/how-to/troubleshoot.md#docker-path-mapping-issues) guide.\n`;
             }
 
             if (isQueue) {
@@ -86,7 +86,7 @@ jobs:
               response += `2. **Stuck queue** — Run "Process Queue" task, which processes all items until empty with no timeout\n`;
               response += `3. **Failed jobs in DLQ** — Check logs for specific error messages. Fix the root cause, then re-edit the affected scenes in Stash to re-trigger sync\n`;
               response += `4. **Timeouts during bulk sync** — Try "Sync Recent Scenes" instead of "Sync All Scenes" for smaller batches. Increase \`read_timeout\` if Plex is slow\n\n`;
-              response += `See the [Queue Management](https://github.com/trek-e/Stash2Plex/blob/main/docs/troubleshoot.md#queue-management) section for details.\n`;
+              response += `See the [Queue Management](https://github.com/trek-e/Stash2Plex/blob/main/docs/how-to/troubleshoot.md#queue-management) section for details.\n`;
             }
 
             if (isNewDevice) {
@@ -102,7 +102,7 @@ jobs:
               response += `- **Stash2Plex version** (check Settings > Plugins)\n`;
               response += `- **Deployment type** (Docker or bare metal)\n`;
               response += `- **Relevant log lines** filtered to \`[Stash2Plex]\`\n\n`;
-              response += `See our [Troubleshooting Guide](https://github.com/trek-e/Stash2Plex/blob/main/docs/troubleshoot.md) for common issues and solutions.\n`;
+              response += `See our [Troubleshooting Guide](https://github.com/trek-e/Stash2Plex/blob/main/docs/how-to/troubleshoot.md) for common issues and solutions.\n`;
             }
 
             response += `\n---\n*This is an automated response to help with common issues. A maintainer will follow up shortly.*`;

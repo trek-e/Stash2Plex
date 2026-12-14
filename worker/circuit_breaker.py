@@ -170,10 +170,10 @@ class CircuitBreaker:
 
         Returns:
             Dict with keys:
-              state      str   'closed' | 'open' | 'half_open'
-              is_closed  bool
-              is_open    bool
-              opened_at  float | None   epoch when circuit opened (OPEN only)
+                state      str   'closed' | 'open' | 'half_open'
+                is_closed  bool
+                is_open    bool
+                opened_at  float | None   epoch when circuit opened (OPEN only)
         """
         default = {'state': 'closed', 'is_closed': True, 'is_open': False, 'opened_at': None}
         if not os.path.exists(state_file):
