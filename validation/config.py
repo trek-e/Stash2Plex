@@ -216,6 +216,14 @@ class Stash2PlexConfig(BaseModel):
         description="Maximum number of tags/genres to sync per item (Plex has no documented limit; default: 100)"
     )
 
+    # Database maintenance cadence (0 = manual task only)
+    db_maintenance_interval_days: int = Field(
+        default=7,
+        ge=0,
+        le=365,
+        description="Days between automatic database maintenance runs (0 = manual task only; default: 7)"
+    )
+
     # Pause after each synced scene
     job_delay_ms: int = Field(
         default=150,
@@ -347,6 +355,27 @@ class Stash2PlexConfig(BaseModel):
             if normalized in valid:
                 return normalized
         raise ValueError(f"reconcile_scope must be one of {valid}, got: {v}")
+
+    @field_validator('db_maintenance_interval_days', mode='before')
+    @classmethod
+    def _clamp_db_maintenance_interval(cls, value):
+        default = 7
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return default
+        try:
+            if isinstance(value, bool):
+                raise TypeError
+            number = float(str(value).strip()) if isinstance(value, str) else float(value)
+            if number != number:  # NaN
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            log_warn(f"db_maintenance_interval_days: {value!r} is not a number, using {default}")
+            return default
+        if number < 0 or number > 365:
+            clamped = 0 if number < 0 else 365
+            log_warn(f"db_maintenance_interval_days: {value!r} is outside 0-365, using {clamped}")
+            return clamped
+        return int(round(number))
 
     @field_validator('job_delay_ms', mode='before')
     @classmethod

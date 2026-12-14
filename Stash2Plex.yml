@@ -54,6 +54,10 @@ tasks:
     defaultArgs:
       mode: purge_dlq
       days: 30
+  - name: Database Maintenance
+    description: "Prune old completed/failed queue rows and old DLQ entries, trim caches, and compact the databases (skips if another Stash2Plex process is busy)"
+    defaultArgs:
+      mode: db_maintenance
   - name: Clear Match Cache
     description: "Force fresh Plex lookups by clearing cached path-to-item mappings (use before Process Queue to re-push metadata)"
     defaultArgs:
@@ -265,6 +269,10 @@ settings:
     displayName: "Detect Missing from Plex"
     description: "Include 'missing from Plex' detection in reconciliation — scenes in Stash with no Plex match. Only the Recent and Last 7 Days scopes look for these (default: true)"
     type: BOOLEAN
+  db_maintenance_interval_days:
+    displayName: "Database Maintenance Interval (days)"
+    description: "Days between automatic database cleanup runs after a Process Queue drain (0-365; 0 = only run the Database Maintenance task manually). Default: 7"
+    type: NUMBER
   plex_unmatched_path_map:
     displayName: "Plex Path Map"
     description: "Optional path prefix mapping for when Plex and Stash see files under different paths (needed whenever they use different folders). Used for full path matching, by the Plex unmatched pre-filter, by Sync All Scenes, Reconcile Library (All) and Reconcile Missing Metadata Only to find Plex's files in Stash, and to translate the path used when triggering a Plex scan on PlexNotFound. Every matching rule is tried, so one Stash prefix may map to several Plex prefixes. Format: '/plex/prefix=>/stash/prefix; /plex2=>/stash2'"
