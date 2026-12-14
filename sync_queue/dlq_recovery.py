@@ -338,7 +338,12 @@ def recover_outage_jobs(
 
     # Gate 2: Get currently queued scene_ids for deduplication
     queue_path = queue.path
-    already_queued = get_queued_scene_ids(queue_path)
+    # completed_window=0: only pending/in-progress rows (status 0/1/2) block
+    # recovery. Acked rows (status=5) from earlier failed retry attempts of the
+    # same scene stay in queue/data.db for up to 7 days; counting them would
+    # falsely skip DLQ entries as "already queued" even though nothing is
+    # actually waiting to be processed.
+    already_queued = get_queued_scene_ids(queue_path, completed_window=0)
 
     # Resolve DLQ handle if available so recovered entries can be deleted
     dlq_instance = dlq

@@ -578,3 +578,124 @@ class TestRecoverOutageJobs:
         )
         assert result2.recovered == 0
         assert result2.skipped_already_queued == 1
+
+
+class TestRecoverOutageJobsRealSQLite:
+    """Regression tests using real queue/data.db and dlq.db (no mocked dedup)."""
+
+    @pytest.fixture
+    def real_queue(self, tmp_path):
+        from persistqueue import SQLiteAckQueue
+
+        q = SQLiteAckQueue(
+            str(tmp_path / "queue"), auto_commit=True, multithreading=True, auto_resume=False
+        )
+        yield q
+        close = getattr(q, "close", None)
+        if close:
+            close()
+
+    @staticmethod
+    def _job(scene_id):
+        return {"job_id": scene_id, "scene_id": scene_id, "update_type": "metadata", "data": {"title": "T"}}
+
+    @staticmethod
+    def _dlq_entries(dlq):
+        with dlq._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            return [dict(r) for r in conn.execute("SELECT * FROM dead_letters")]
+
+    def _add_dlq(self, dlq, scene_id):
+        dlq.add(self._job(scene_id), Exception("not found"), 3)
+        return self._dlq_entries(dlq)[-1]
+
+    @staticmethod
+    def _statuses(queue_path, scene_ids=None):
+        conn = sqlite3.connect(f"{queue_path}/data.db")
+        try:
+            table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE name LIKE 'ack_queue%'"
+            ).fetchone()[0]
+            return [r[0] for r in conn.execute(f"SELECT status FROM {table}")]
+        finally:
+            conn.close()
+
+    def _seed_acked_and_failed(self, q, scene_id):
+        for _ in range(2):  # two acked retry rows
+            q.put(self._job(scene_id))
+            q.ack(q.get())
+        q.put(self._job(scene_id))
+        q.ack_failed(q.get())
+
+    @patch("sync_queue.dlq_recovery.check_plex_health", return_value=(True, 1.0))
+    def test_acked_and_failed_rows_do_not_block_recovery(
+        self, _health, real_queue, dlq, mock_stash, mock_plex_client, tmp_path
+    ):
+        from sync_queue.dlq_recovery import recover_outage_jobs
+
+        self._seed_acked_and_failed(real_queue, 100)
+        assert sorted(set(self._statuses(real_queue.path))) == [5, 9]
+        entry = self._add_dlq(dlq, 100)
+
+        result = recover_outage_jobs(
+            [entry], real_queue, mock_stash, mock_plex_client, str(tmp_path), dlq=dlq
+        )
+
+        assert result.recovered == 1
+        assert result.skipped_already_queued == 0
+        assert result.recovered_scene_ids == [100]
+        assert 0 in self._statuses(real_queue.path)  # newly enqueued pending row
+        assert self._dlq_entries(dlq) == []
+
+    @pytest.mark.parametrize("active", ["pending", "in_progress"])
+    @patch("sync_queue.dlq_recovery.check_plex_health", return_value=(True, 1.0))
+    def test_active_row_still_skips(
+        self, _health, active, real_queue, dlq, mock_stash, mock_plex_client, tmp_path
+    ):
+        from sync_queue.dlq_recovery import recover_outage_jobs
+
+        real_queue.put(self._job(100))
+        if active == "in_progress":
+            real_queue.get()  # status=1
+        entry = self._add_dlq(dlq, 100)
+        before = self._statuses(real_queue.path)
+
+        result = recover_outage_jobs(
+            [entry], real_queue, mock_stash, mock_plex_client, str(tmp_path), dlq=dlq
+        )
+
+        assert result.skipped_already_queued == 1
+        assert result.recovered == 0
+        assert self._statuses(real_queue.path) == before
+        assert len(self._dlq_entries(dlq)) == 1
+
+    @patch("sync_queue.dlq_recovery.check_plex_health", return_value=(True, 1.0))
+    def test_idempotent_run_twice_real_sqlite(
+        self, _health, real_queue, dlq, mock_stash, mock_plex_client, tmp_path
+    ):
+        from sync_queue.dlq_recovery import recover_outage_jobs
+
+        self._seed_acked_and_failed(real_queue, 100)
+        entry = self._add_dlq(dlq, 100)
+
+        r1 = recover_outage_jobs(
+            [entry], real_queue, mock_stash, mock_plex_client, str(tmp_path), dlq=dlq
+        )
+        r2 = recover_outage_jobs(
+            [entry], real_queue, mock_stash, mock_plex_client, str(tmp_path), dlq=dlq
+        )
+
+        assert r1.recovered == 1
+        assert r2.recovered == 0
+        assert r2.skipped_already_queued == 1
+        assert self._statuses(real_queue.path).count(0) == 1  # enqueued once only
+
+    @patch("sync_queue.dlq_recovery.check_plex_health", return_value=(True, 1.0))
+    @patch("sync_queue.dlq_recovery.get_queued_scene_ids", return_value=set())
+    def test_dedup_excludes_completed_rows(
+        self, mock_get_queued, _health, queue, mock_stash, mock_plex_client, tmp_path
+    ):
+        from sync_queue.dlq_recovery import recover_outage_jobs
+
+        recover_outage_jobs([], queue, mock_stash, mock_plex_client, str(tmp_path))
+        mock_get_queued.assert_called_once_with(queue.path, completed_window=0)
