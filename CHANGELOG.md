@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-14
+
 ### Fixed
 
 - **DLQ Recovery False "Already Queued" Skips**: **Retry Not-Found Entries** and **Recover Outage Jobs** no longer skip DLQ items younger than 7 days as "already queued" because of acked (completed) retry rows left in `queue/data.db` by earlier failed attempts. Only pending and in-progress queue rows now block recovery.
