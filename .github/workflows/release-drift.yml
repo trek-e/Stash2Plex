@@ -4,7 +4,9 @@ on:
   push:
     branches:
       - main
-      - v1.x.x
+  workflow_run:
+    workflows: ["Mirror main to v1.x.x"]
+    types: [completed]
   workflow_dispatch: {}
   schedule:
     # Every Monday at 06:00 UTC.
