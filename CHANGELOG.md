@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-28
+
 ### Security
 
 - **Queue, DLQ and cache serialization**: JSON replaces pickle for the queue, DLQ and cache, removing unsafe deserialization.
