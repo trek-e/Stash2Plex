@@ -32,6 +32,8 @@ import socket
 import time
 import urllib.error
 import urllib.request
+
+from shared.http_safety import safe_urlopen, read_limited, DEFAULT_MAX_JSON_BYTES
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -157,8 +159,8 @@ class StashStudioLookup:
         session_cookie = getattr(self.config, 'stash_session_cookie', None)
         if isinstance(session_cookie, str) and session_cookie:
             req.add_header('Cookie', session_cookie)
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            body = json.loads(resp.read().decode())
+        with safe_urlopen(req, timeout=10) as resp:
+            body = json.loads(read_limited(resp, DEFAULT_MAX_JSON_BYTES).decode())
         if body.get('errors'):
             raise RuntimeError(f"Stash GraphQL error: {body['errors']}")
         return body.get('data') or {}
@@ -543,7 +545,7 @@ class StudioCollections:
             what = 'text'
         else:
             return None
-        return hashlib.sha1(f"{_ART_VERSION}:{what}".encode()).hexdigest()
+        return hashlib.sha1(f"{_ART_VERSION}:{what}".encode(), usedforsecurity=False).hexdigest()
 
     # ----- tidying up -----
 

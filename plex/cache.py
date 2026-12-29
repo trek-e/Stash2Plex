@@ -23,9 +23,11 @@ Example:
 """
 
 import os
+import shutil
+import sqlite3
 from typing import Any, Dict, List, Optional
 
-from diskcache import Cache
+from diskcache import Cache, JSONDisk
 
 from shared.log import create_logger
 _, log_debug, log_info, log_warn, _ = create_logger("Cache")
@@ -75,6 +77,60 @@ def _extract_item_data(item: Any) -> Optional[Dict[str, Any]]:
         }
     except Exception as e:
         log_warn(f"Failed to extract item data: {e}")
+        return None
+
+
+_JSON_MARKER = '.json_format'
+
+
+def _purge_legacy_cache(cache_dir: str) -> None:
+    """Remove a pre-JSONDisk (pickle-backed) cache so it is never unpickled.
+
+    The cache is purely derived data, so wiping it and re-seeding is safe.
+    Uses a ``.json_format`` marker file because diskcache does not record the
+    Disk class name in its SQLite ``Settings`` table.
+    """
+    db_path = os.path.join(cache_dir, 'cache.db')
+    marker_path = os.path.join(cache_dir, _JSON_MARKER)
+    if not os.path.exists(db_path) or os.path.exists(marker_path):
+        return
+    log_warn("Legacy (pickle) cache detected; clearing and re-seeding")
+    for name in os.listdir(cache_dir):
+        path = os.path.join(cache_dir, name)
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def _open_cache(cache_dir: str, size_limit: int) -> Cache:
+    """Open a JSON-serialized diskcache (never pickle)."""
+    os.makedirs(cache_dir, exist_ok=True)
+    _purge_legacy_cache(cache_dir)
+    cache = Cache(cache_dir, size_limit=size_limit, disk=JSONDisk)
+    marker_path = os.path.join(cache_dir, _JSON_MARKER)
+    if not os.path.exists(marker_path):
+        try:
+            with open(marker_path, 'w', encoding='utf-8') as f:
+                f.write('1')
+        except OSError:
+            pass
+    return cache
+
+
+def _safe_get(cache: Cache, key: str) -> Any:
+    """cache.get that treats undecodable (legacy/corrupt) entries as a miss."""
+    try:
+        return cache.get(key)
+    except Exception as e:  # ValueError, UnicodeDecodeError, zlib.error, ...
+        log_warn(f"Undecodable cache entry, clearing cache: {e}")
+        try:
+            cache.clear()
+        except Exception:
+            pass
         return None
 
 
@@ -130,7 +186,7 @@ class PlexCache:
         os.makedirs(cache_dir, exist_ok=True)
 
         # Initialize diskcache with size limit
-        self._cache = Cache(cache_dir, size_limit=size_limit)
+        self._cache = _open_cache(cache_dir, size_limit)
 
         # Enable statistics tracking
         self._cache.stats(enable=True)
@@ -171,7 +227,7 @@ class PlexCache:
             ...         print(f"{item['key']}: {item['title']}")
         """
         cache_key = self._make_library_key(library_name)
-        result = self._cache.get(cache_key)
+        result = _safe_get(self._cache, cache_key)
 
         if result is not None:
             self._hits += 1
@@ -226,7 +282,7 @@ class PlexCache:
             ...     print(f"Found {len(results)} cached results")
         """
         cache_key = self._make_search_key(library_name, title)
-        result = self._cache.get(cache_key)
+        result = _safe_get(self._cache, cache_key)
 
         if result is not None:
             self._hits += 1
@@ -397,7 +453,7 @@ class MatchCache:
         os.makedirs(cache_dir, exist_ok=True)
 
         # Initialize diskcache with size limit
-        self._cache = Cache(cache_dir, size_limit=size_limit)
+        self._cache = _open_cache(cache_dir, size_limit)
 
         # Enable statistics tracking
         self._cache.stats(enable=True)
@@ -431,7 +487,7 @@ class MatchCache:
             ...     pass
         """
         cache_key = self._make_key(library_name, file_path)
-        result = self._cache.get(cache_key)
+        result = _safe_get(self._cache, cache_key)
 
         if result is not None:
             self._hits += 1

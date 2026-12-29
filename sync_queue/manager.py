@@ -5,7 +5,10 @@ Owns the SQLiteAckQueue lifecycle and an in-memory pending-scene set so
 callers never need to implement their own dedup logic.
 """
 
+import json
 import os
+import re
+import sqlite3
 import time
 from typing import Optional
 
@@ -25,8 +28,10 @@ from sync_queue.operations import (
 
 try:
     from persistqueue.sqlackqueue import SQLiteAckQueue as _SQLiteAckQueue
+    import persistqueue.serializers.json as _json_serializer
 except ImportError:
     _SQLiteAckQueue = None  # Will fail at runtime with clear error
+    _json_serializer = None
 
 
 class QueueManager:
@@ -68,7 +73,12 @@ class QueueManager:
         self.data_dir = data_dir
         self.queue_path = os.path.join(data_dir, 'queue')
 
-        os.makedirs(self.queue_path, exist_ok=True)
+        os.makedirs(data_dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(data_dir, 0o700)
+        except OSError:
+            pass  # Windows / filesystems without POSIX permissions
+        os.makedirs(self.queue_path, mode=0o700, exist_ok=True)
 
         self._queue = self._init_queue()
 
@@ -79,6 +89,43 @@ class QueueManager:
         self._pending_scene_ids: set[int] = set()
 
         print(f"Queue initialized at {self.queue_path}")
+
+    def _prune_legacy_rows(self) -> None:
+        """Delete rows in queue/data.db whose payload is not JSON.
+
+        Queues written by <= v1.7.2 stored pickle blobs. They are never
+        unpickled (that would allow code execution from a tampered DB); the
+        incompatible rows are dropped so upgrading cannot crash the queue.
+        """
+        db_path = os.path.join(self.queue_path, 'data.db')
+        if not os.path.exists(db_path):
+            return
+        try:
+            conn = sqlite3.connect(db_path, timeout=5.0)
+        except sqlite3.Error:
+            return
+        try:
+            tables = [
+                r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ack_queue%'"
+                )
+                if re.fullmatch(r'ack_queue_[A-Za-z0-9_]+', r[0])
+            ]
+            for table in tables:
+                bad = []
+                for rowid, raw in conn.execute(f"SELECT _id, data FROM {table}").fetchall():
+                    try:
+                        json.loads(bytes(raw).decode('utf-8'))
+                    except (ValueError, UnicodeDecodeError, TypeError):
+                        bad.append((rowid,))
+                if bad:
+                    conn.executemany(f"DELETE FROM {table} WHERE _id = ?", bad)
+                    conn.commit()
+                    print(f"Dropped {len(bad)} legacy non-JSON queue row(s) from {table}")
+        except sqlite3.Error as e:
+            print(f"Legacy queue row check skipped: {e}")
+        finally:
+            conn.close()
 
     def _init_queue(self):
         """
@@ -91,8 +138,10 @@ class QueueManager:
         and will be picked up naturally; if it WAS synced, the stale entry
         is acked and skipped.
         """
+        self._prune_legacy_rows()
         return _SQLiteAckQueue(
             path=self.queue_path,
+            serializer=_json_serializer,  # JSON, never pickle
             auto_commit=True,      # Required for AckQueue - immediate persistence
             multithreading=True,   # Thread-safe operations
             auto_resume=False      # Prevent cross-process race conditions

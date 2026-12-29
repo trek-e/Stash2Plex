@@ -45,11 +45,28 @@ class SettingsOpError(Exception):
     """A failure to show in the settings window as it is."""
 
 
+_BLOCKED_HOSTS = {'169.254.169.254', 'metadata.google.internal', 'fd00:ec2::254'}
+_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+
+
 def _normalize_url(url) -> str:
     url = str(url or '').strip().rstrip('/')
     if url and '://' not in url:
         url = f"http://{url}"
     return url
+
+
+def _check_url(url: str) -> None:
+    """Only http(s), and never the cloud metadata endpoint."""
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ('http', 'https'):
+        raise SettingsOpError('Plex address must start with http:// or https://')
+    host = (parts.hostname or '').lower()
+    if not host:
+        raise SettingsOpError('No Plex server address')
+    if host in _BLOCKED_HOSTS:
+        raise SettingsOpError('That address is not allowed')
 
 
 def _describe(error: Exception) -> str:
@@ -73,12 +90,41 @@ def _plex_get(url: str, token: str, path: str, timeout: float, params: Optional[
     headers = dict(_PLEX_HEADERS)
     if token:
         headers['X-Plex-Token'] = token
-    response = requests.get(f"{url}{path}", headers=headers, params=params, timeout=timeout)
+    _check_url(url)
+    response = requests.get(f"{url}{path}", headers=headers, params=params,
+                            timeout=timeout, allow_redirects=False, stream=True)
+    try:
+        return _parse_plex_response(response)
+    finally:
+        close = getattr(response, 'close', None)
+        if callable(close):
+            close()
+
+
+def _read_bounded_json(response):
+    """Parse the JSON body, refusing bodies over _MAX_RESPONSE_BYTES."""
+    import json
+    import requests
+    if not isinstance(response, requests.Response):
+        return response.json()
+    declared = response.headers.get('Content-Length')
+    if declared and declared.isdigit() and int(declared) > _MAX_RESPONSE_BYTES:
+        raise SettingsOpError('Plex answer too large')
+    chunks, total = [], 0
+    for chunk in response.iter_content(65536):
+        total += len(chunk)
+        if total > _MAX_RESPONSE_BYTES:
+            raise SettingsOpError('Plex answer too large')
+        chunks.append(chunk)
+    return json.loads(b''.join(chunks).decode('utf-8', errors='replace'))
+
+
+def _parse_plex_response(response) -> dict:
     if response.status_code == 401:
         raise SettingsOpError('Plex did not accept the token')
     response.raise_for_status()
     try:
-        body = response.json()
+        body = _read_bounded_json(response)
     except ValueError:
         body = None
     if not isinstance(body, dict):

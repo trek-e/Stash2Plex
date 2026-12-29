@@ -37,6 +37,10 @@ import json
 import os
 import time
 import urllib.request
+
+from shared.http_safety import (
+    safe_urlopen, read_limited, open_image_safe, DEFAULT_MAX_JSON_BYTES,
+)
 from typing import Callable, Optional
 from urllib.parse import quote, urlencode
 
@@ -100,7 +104,7 @@ def prepare_photo(data: bytes) -> Optional[bytes]:
             return data
         return None
     try:
-        img = Image.open(io.BytesIO(data))
+        img = open_image_safe(data)
         img = ImageOps.exif_transpose(img)
         if img.mode in ('RGBA', 'LA', 'P'):
             img = img.convert('RGBA')
@@ -123,8 +127,8 @@ def _post_json(url: str, payload: dict, headers: dict, timeout: float) -> dict:
         url, data=json.dumps(payload).encode(),
         headers={'Content-Type': 'application/json', 'Accept': 'application/json',
                  'User-Agent': 'Stash2Plex', **headers})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode())
+    with safe_urlopen(req, timeout=timeout) as resp:
+        return json.loads(read_limited(resp, DEFAULT_MAX_JSON_BYTES).decode())
 
 
 def _is_url_map(value) -> bool:
@@ -385,7 +389,7 @@ class PerformerPhotos:
             # to put back.
             log_debug(f"Not uploading a photo of {performer['name']}: the scene has no poster selected")
             return None
-        ref = 'upload://posters/' + hashlib.sha1(photo).hexdigest()
+        ref = 'upload://posters/' + hashlib.sha1(photo, usedforsecurity=False).hexdigest()
         if ref not in ours:
             # Remembered before uploading, so a failure half way can be repaired.
             self._cache['uploads'].append(ref)

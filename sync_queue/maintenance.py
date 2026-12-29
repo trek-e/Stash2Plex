@@ -17,6 +17,8 @@ written atomically under a file lock, checked on each task invocation.
 
 import json
 import os
+import tempfile
+import re
 import shutil
 import sqlite3
 import time
@@ -96,10 +98,7 @@ class MaintenanceScheduler:
         return MaintenanceState()
 
     def _write_unlocked(self, state: MaintenanceState) -> None:
-        tmp_path = self.state_path + '.tmp'
-        with open(tmp_path, 'w') as f:
-            json.dump(asdict(state), f, indent=2)
-        os.replace(tmp_path, self.state_path)
+        _atomic_write_json(self.state_path, asdict(state))
 
     def load_state(self) -> MaintenanceState:
         try:
@@ -209,6 +208,9 @@ def _prune_queue_db(queue_db: str, failed_retention_days: int, now: float, resul
         if not row:
             return
         table = row[0]
+        if not re.fullmatch(r'ack_queue_[A-Za-z0-9_]+', table):
+            log_warn(f"Refusing to prune unexpected table name: {table!r}")
+            return
         rules = (
             (5, now - ACKED_RETENTION_SECS, 'pruned_acked'),
             (9, now - failed_retention_days * 86400, 'pruned_failed'),
@@ -260,7 +262,15 @@ def _remove_orphan_cache_dirs(data_dir: str, result: MaintenanceResult) -> None:
         path = os.path.join(data_dir, sub)
         if os.path.islink(path) or not os.path.isdir(path):
             continue
-        shutil.rmtree(path)
+        # Containment: parent 'cache' dir must not be a symlink and the
+        # resolved target must be strictly inside the resolved data_dir.
+        if os.path.islink(os.path.join(data_dir, 'cache')):
+            continue
+        real_root = os.path.realpath(data_dir)
+        real_target = os.path.realpath(path)
+        if real_target == real_root or not real_target.startswith(real_root + os.sep):
+            continue
+        shutil.rmtree(real_target)
         result.orphan_dirs_removed += 1
 
 
@@ -338,7 +348,7 @@ def run_db_maintenance(
     now = now if now is not None else time.time()
     lock_fd = None
     try:
-        os.makedirs(data_dir, exist_ok=True)
+        os.makedirs(data_dir, mode=0o700, exist_ok=True)
         lock_fd = open(os.path.join(data_dir, 'worker.lock'), 'a+')
         if not lock_exclusive(lock_fd, blocking=False):
             result.skipped_reason = "queue is being drained by another process"
@@ -393,3 +403,19 @@ def run_db_maintenance(
 
 
 __all__ = ['MaintenanceResult', 'MaintenanceState', 'MaintenanceScheduler', 'run_db_maintenance']
+
+
+def _atomic_write_json(path: str, data, indent: int = 2) -> None:
+    """Write JSON atomically via an unpredictable mkstemp file (0o600) + os.replace."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=indent)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

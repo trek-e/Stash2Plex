@@ -13,6 +13,7 @@ States:
 import time
 import json
 import os
+import tempfile
 from enum import Enum
 from typing import Optional
 from shared.file_lock import lock_exclusive, unlock
@@ -125,11 +126,8 @@ class CircuitBreaker:
             'opened_at': self._opened_at
         }
 
-        tmp_path = self._state_file + '.tmp'
         try:
-            with open(tmp_path, 'w') as f:
-                json.dump(state_data, f, indent=2)
-            os.replace(tmp_path, self._state_file)
+            _atomic_write_json(self._state_file, state_data)
         except OSError as e:
             log_debug(f"Failed to save circuit breaker state: {e}")
 
@@ -287,3 +285,19 @@ class CircuitBreaker:
 
 
 __all__ = ['CircuitBreaker', 'CircuitState']
+
+
+def _atomic_write_json(path: str, data, indent: int = 2) -> None:
+    """Write JSON atomically via an unpredictable mkstemp file (0o600) + os.replace."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=indent)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

@@ -156,7 +156,7 @@ class TestQueueManager:
         created_paths = []
         original_makedirs = os.makedirs
 
-        def mock_makedirs(path, exist_ok=False):
+        def mock_makedirs(path, mode=0o777, exist_ok=False):
             created_paths.append(path)
 
         monkeypatch.setattr(os, "makedirs", mock_makedirs)

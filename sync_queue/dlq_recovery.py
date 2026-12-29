@@ -11,8 +11,8 @@ Three components:
 3. Idempotent recovery with three-gate validation
 """
 
+import json
 import os
-import pickle
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -367,7 +367,12 @@ def recover_outage_jobs(
 
         # Deserialize job_data and re-enqueue
         try:
-            job = pickle.loads(entry['job_data'])
+            raw_job = entry['job_data']
+            if isinstance(raw_job, (bytes, bytearray, memoryview)):
+                raw_job = bytes(raw_job).decode('utf-8')
+            job = json.loads(raw_job)
+            if not isinstance(job, dict):
+                raise ValueError("job_data is not a JSON object")
             update_type = job.get('update_type', 'metadata')
             data = job.get('data', {})
 

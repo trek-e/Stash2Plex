@@ -1,6 +1,6 @@
 """Tests for sync_queue.maintenance (SQLite database maintenance)."""
 import os
-import pickle
+import json
 import sqlite3
 import time
 from collections import namedtuple
@@ -18,6 +18,11 @@ from sync_queue.maintenance import (
 )
 from sync_queue.process_guard import ProcessGuard
 
+
+def _jb(obj):
+    """Serialize a job as JSON bytes (matches production storage format)."""
+    return json.dumps(obj).encode('utf-8')
+
 DAY = 86400
 NOW = 2_000_000_000.0
 
@@ -34,7 +39,7 @@ def make_queue_db(data_dir, rows):
         )
         conn.executemany(
             "INSERT INTO ack_queue_default (data, timestamp, status) VALUES (?, ?, ?)",
-            [(pickle.dumps({'scene_id': i}), NOW - age * DAY, st) for i, (st, age) in enumerate(rows)],
+            [(_jb({'scene_id': i}), NOW - age * DAY, st) for i, (st, age) in enumerate(rows)],
         )
         conn.commit()
     finally:

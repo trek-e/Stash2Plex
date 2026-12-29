@@ -432,7 +432,7 @@ def _make_queue_db(queue_path, rows):
 
     rows: list of (data_blob, timestamp_float, status_int)
     """
-    import pickle
+    import json
 
     queue_path.mkdir(parents=True, exist_ok=True)
     db_path = queue_path / "data.db"
@@ -452,8 +452,8 @@ def _make_queue_db(queue_path, rows):
 
 def _job_blob(scene_id):
     """Pickle a minimal job dict for a given scene_id."""
-    import pickle
-    return pickle.dumps({"scene_id": scene_id, "update_type": "metadata"})
+    import json
+    return json.dumps({"scene_id": scene_id, "update_type": "metadata"}).encode('utf-8')
 
 
 class TestGetQueuedSceneIds:

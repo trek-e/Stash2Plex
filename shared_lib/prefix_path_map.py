@@ -47,8 +47,16 @@ def parse_prefix_mappings(raw: Optional[str]) -> List[Tuple[str, str]]:
         dst = dst.strip().replace('\\', '/').rstrip('/')
         if not src or not dst:
             continue
+        if _has_traversal(src) or _has_traversal(dst):
+            log_warn(f"Ignoring path map entry containing '..': {item}")
+            continue
         pairs.append((src, dst))
     return pairs
+
+
+def _has_traversal(path: str) -> bool:
+    """True if the path has a '..' segment (path traversal)."""
+    return '..' in path.replace('\\', '/').split('/')
 
 
 def _is_windows_or_unc(path: str) -> bool:
@@ -59,6 +67,8 @@ def _is_windows_or_unc(path: str) -> bool:
 def _apply_prefix(path: str, mappings: List[Tuple[str, str]]) -> str:
     """Apply the first matching (src, dst) prefix pair to `path`."""
     normalized = path.replace('\\', '/')
+    if _has_traversal(normalized):
+        return normalized  # never translate a path that climbs out of its prefix
     for src, dst in mappings:
         src_norm = src.replace('\\', '/').rstrip('/')
         dst_norm = dst.replace('\\', '/').rstrip('/')
@@ -111,6 +121,8 @@ def stash_to_plex_candidates(stash_path: str, mappings: List[Tuple[str, str]]) -
         Normalized (forward-slash) paths, no duplicates.
     """
     normalized = stash_path.replace('\\', '/')
+    if _has_traversal(normalized):
+        return [normalized]
     results: List[str] = []
     for plex_prefix, stash_prefix in mappings:
         src = stash_prefix.replace('\\', '/').rstrip('/')

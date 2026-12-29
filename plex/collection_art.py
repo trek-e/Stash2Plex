@@ -78,7 +78,7 @@ def available() -> bool:
 
 def card_colour(name: str) -> str:
     """A background colour that stays the same for the same name."""
-    digest = hashlib.md5(name.casefold().encode('utf-8')).hexdigest()
+    digest = hashlib.md5(name.casefold().encode('utf-8'), usedforsecurity=False).hexdigest()
     return _PALETTE[int(digest, 16) % len(_PALETTE)]
 
 
@@ -93,11 +93,13 @@ def _open(data: bytes, size=POSTER_SIZE):
     if not available() or not data:
         return None
     try:
-        img = Image.open(io.BytesIO(data))
+        from shared.http_safety import image_pixel_limit
         # Large JPEGs decode at reduced size: nothing much bigger than the
         # poster is needed, and full decodes of huge photos cost a lot of memory.
-        img.draft('RGB', (size[0] * 2, size[1] * 2))
-        img.load()
+        with image_pixel_limit():
+            img = Image.open(io.BytesIO(data))
+            img.draft('RGB', (size[0] * 2, size[1] * 2))
+            img.load()
         return ImageOps.exif_transpose(img)
     except Exception:
         return None

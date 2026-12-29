@@ -6,9 +6,9 @@ beyond retry limits or encounter permanent errors, they're moved to the DLQ
 with full error context preserved.
 """
 
+import json
 import os
 import sqlite3
-import pickle
 import traceback
 from contextlib import contextmanager
 from typing import Optional
@@ -81,7 +81,7 @@ class DeadLetterQueue:
                 (
                     job.get('job_id'),
                     job.get('scene_id'),
-                    pickle.dumps(job),
+                    json.dumps(job, default=str).encode('utf-8'),
                     type(error).__name__,
                     str(error),
                     traceback.format_exc(),
@@ -117,7 +117,7 @@ class DeadLetterQueue:
 
     def get_by_id(self, dlq_id: int) -> Optional[dict]:
         """
-        Get full job details by DLQ ID (including unpickled job_data)
+        Get full job details by DLQ ID (including JSON-decoded job_data)
 
         Args:
             dlq_id: Dead letter queue entry ID
@@ -135,8 +135,16 @@ class DeadLetterQueue:
         if row is None:
             return None
 
-        # Unpickle job_data
-        return pickle.loads(row[0])
+        # Decode JSON job_data (legacy pickle blobs are rejected, never loaded)
+        try:
+            raw = row[0]
+            if isinstance(raw, (bytes, bytearray, memoryview)):
+                raw = bytes(raw).decode('utf-8')
+            job = json.loads(raw)
+        except (ValueError, UnicodeDecodeError, TypeError):
+            log_warn(f"DLQ entry {dlq_id} has legacy/non-JSON job_data; skipping")
+            return None
+        return job if isinstance(job, dict) else None
 
     def get_count(self) -> int:
         """

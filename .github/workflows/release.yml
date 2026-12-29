@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -37,15 +37,23 @@ jobs:
           fi
 
       - name: Switch to release branch
-        run: git checkout ${{ steps.branch.outputs.name }}
+        env:
+          BRANCH_NAME: ${{ steps.branch.outputs.name }}
+        run: git checkout "$BRANCH_NAME"
 
       - name: Extract version from tag
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Update Stash2Plex.yml version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          sed -i "s/^version: .*/version: ${{ steps.version.outputs.version }}/" Stash2Plex.yml
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version: $VERSION"
+            exit 1
+          fi
+          sed -i "s/^version: .*/version: ${VERSION}/" Stash2Plex.yml
 
       - name: Build plugin zip
         run: |
@@ -110,11 +118,16 @@ jobs:
           echo "Stash2Plex.zip OK: $COUNT entries, $SIZE"
 
       - name: Update index.yml
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SOURCE_BRANCH: ${{ steps.branch.outputs.name }}
         run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version: $VERSION"
+            exit 1
+          fi
           SHA=$(sha256sum Stash2Plex.zip | awk '{print $1}')
           DATE=$(date -u +"%Y-%m-%d %H:%M:%S")
-          VERSION="${{ steps.version.outputs.version }}"
-          SOURCE_BRANCH="${{ steps.branch.outputs.name }}"
           SOURCE_COMMIT=$(git rev-parse HEAD)
           sed -i "s/^  version: .*/  version: ${VERSION}/" index.yml
           sed -i "s/^  date: .*/  date: \"${DATE}\"/" index.yml
@@ -124,16 +137,20 @@ jobs:
           sed -i "s/^  source_commit: .*/  source_commit: \"${SOURCE_COMMIT}\"/" index.yml
 
       - name: Commit updated files
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BRANCH_NAME: ${{ steps.branch.outputs.name }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Stash2Plex.yml index.yml Stash2Plex.zip
-          git commit -m "chore: update plugin index and zip for v${{ steps.version.outputs.version }}"
-          git push origin HEAD:${{ steps.branch.outputs.name }}
+          git commit -m "chore: update plugin index and zip for v${VERSION}"
+          git push origin "HEAD:${BRANCH_NAME}"
 
       - name: Mirror release branch to main
+        env:
+          RELEASE_BRANCH: ${{ steps.branch.outputs.name }}
         run: |
-          RELEASE_BRANCH="${{ steps.branch.outputs.name }}"
           if [ "$RELEASE_BRANCH" = "main" ]; then
             echo "Release branch is main; nothing to mirror."
             exit 0
@@ -173,15 +190,16 @@ jobs:
             NOTES="- Bug fixes and improvements"
           fi
           {
-            echo "body<<EOF"
+            DELIM="EOF_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+            echo "body<<${DELIM}"
             echo "### Changes"
             echo ""
             echo "$NOTES"
-            echo "EOF"
+            echo "${DELIM}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           name: "v${{ steps.version.outputs.version }}"
           body: ${{ steps.notes.outputs.body }}

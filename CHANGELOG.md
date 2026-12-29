@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Queue, DLQ and cache serialization**: JSON replaces pickle for the queue, DLQ and cache, removing unsafe deserialization.
+- **Data directory**: created with `0700` permissions; files are written atomically via `mkstemp`.
+- **HTTP hardening**: credentials are stripped on redirects; HTTP response and Pillow image size caps added; `settings_ops` redirect/SSRF handling hardened.
+- **CI/CD**: GitHub Actions pinned to full commit SHAs, `persist-credentials: false` on read-only workflows, release workflow passes values via `env:` with version validation and a unique release-notes delimiter; `stashapp-tools>=0.2.59`.
+
 ## [1.7.2] - 2026-12-14
 
 ### Fixed

@@ -545,3 +545,12 @@ class TestShowSyncButtons:
     def test_can_be_turned_off(self):
         assert self._config(show_sync_buttons=False).show_sync_buttons is False
         assert self._config(show_sync_buttons='false').show_sync_buttons is False
+
+
+def test_secrets_not_in_repr():
+    from validation.config import Stash2PlexConfig
+    c = Stash2PlexConfig(plex_url='http://h:32400', plex_token='tok-SECRET-123456',
+                         stash_api_key='APIKEYSECRET', stash_session_cookie='COOKIESECRET')
+    r = repr(c)
+    for s in ('tok-SECRET-123456', 'APIKEYSECRET', 'COOKIESECRET'):
+        assert s not in r

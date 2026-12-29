@@ -8,6 +8,7 @@ MTTR, MTBF, and availability metrics.
 
 import json
 import os
+import tempfile
 import time
 from collections import deque
 from dataclasses import dataclass, asdict
@@ -157,12 +158,7 @@ class OutageHistory:
             data = [asdict(record) for record in self._history]
 
             # Atomic write: tmp file + os.replace
-            tmp_path = self.state_path + '.tmp'
-
-            with open(tmp_path, 'w') as f:
-                json.dump(data, f, indent=2)
-
-            os.replace(tmp_path, self.state_path)
+            _atomic_write_json(self.state_path, data)
 
         except Exception as e:
             log_error(f"Failed to save outage history: {e}")
@@ -320,3 +316,19 @@ def calculate_outage_metrics(history: List[OutageRecord]) -> Dict[str, float]:
         'total_downtime': total_downtime,
         'outage_count': len(completed)
     }
+
+
+def _atomic_write_json(path: str, data, indent: int = 2) -> None:
+    """Write JSON atomically via an unpredictable mkstemp file (0o600) + os.replace."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=indent)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

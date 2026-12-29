@@ -8,6 +8,7 @@ is due based on persisted state in reconciliation_state.json.
 
 import json
 import os
+import tempfile
 import time
 from dataclasses import dataclass, field, asdict
 from typing import Optional
@@ -71,10 +72,7 @@ class ReconciliationScheduler:
 
     def _write_state_unlocked(self, state: ReconciliationState) -> None:
         """Atomically write reconciliation state to disk (caller must hold LOCK_EX)."""
-        tmp_path = self.state_path + '.tmp'
-        with open(tmp_path, 'w') as f:
-            json.dump(asdict(state), f, indent=2)
-        os.replace(tmp_path, self.state_path)
+        _atomic_write_json(self.state_path, asdict(state))
 
     def load_state(self) -> ReconciliationState:
         """Load reconciliation state from disk with file locking.
@@ -194,7 +192,6 @@ class ReconciliationScheduler:
             if not self.is_due(interval, now=now):
                 return False
 
-        tmp_path = self.state_path + '.tmp'
         lock_path = self.state_path + '.lock'
         try:
             with open(lock_path, 'w') as lock_file:
@@ -225,10 +222,8 @@ class ReconciliationScheduler:
 
                     # Still due — write claim timestamp NOW, before the scan
                     state.last_run_time = now
-                    with open(tmp_path, 'w') as f:
-                        import dataclasses
-                        json.dump(dataclasses.asdict(state), f, indent=2)
-                    os.replace(tmp_path, self.state_path)
+                    import dataclasses
+                    _atomic_write_json(self.state_path, dataclasses.asdict(state))
                     return True
                 finally:
                     unlock(lock_file)
@@ -267,3 +262,19 @@ class ReconciliationScheduler:
                     unlock(lock_file)
         except OSError as e:
             log_debug(f"Failed to record reconciliation run: {e}")
+
+
+def _atomic_write_json(path: str, data, indent: int = 2) -> None:
+    """Write JSON atomically via an unpredictable mkstemp file (0o600) + os.replace."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=indent)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

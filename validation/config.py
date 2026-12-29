@@ -40,7 +40,7 @@ class Stash2PlexConfig(BaseModel):
 
     # Required fields
     plex_url: str
-    plex_token: str
+    plex_token: str = Field(repr=False)
 
     # Optional tunables with defaults
     enabled: bool = True
@@ -280,10 +280,12 @@ class Stash2PlexConfig(BaseModel):
     )
     stash_api_key: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Stash API key for authenticated image fetching"
     )
     stash_session_cookie: Optional[str] = Field(
         default=None,
+        repr=False,
         description="Stash session cookie for authenticated image fetching"
     )
 
