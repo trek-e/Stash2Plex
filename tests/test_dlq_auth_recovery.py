@@ -12,11 +12,16 @@ condition during hydration -- matched narrowly on the failure signature so
 genuinely permanent entries (bad data, 404, scene deleted) stay put.
 """
 
-import pickle
+import json
 import time
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+
+
+def _jb(obj):
+    """Serialize a job as JSON bytes (matches production storage format)."""
+    return json.dumps(obj).encode('utf-8')
 
 
 # =============================================================================
@@ -167,7 +172,7 @@ def _insert_dlq_entry(dlq, scene_id, error_type, failed_at, error_message=""):
         conn.execute(
             "INSERT INTO dead_letters (scene_id, job_data, error_type, error_message, failed_at) "
             "VALUES (?, ?, ?, ?, datetime(?, 'unixepoch'))",
-            (scene_id, pickle.dumps(job), error_type, error_message, failed_at),
+            (scene_id, _jb(job), error_type, error_message, failed_at),
         )
         conn.commit()
 

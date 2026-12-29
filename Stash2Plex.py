@@ -174,6 +174,11 @@ def get_plugin_data_dir():
         data_dir = os.path.join(PLUGIN_DIR, 'data')
 
     os.makedirs(data_dir, exist_ok=True)
+    if os.name == 'posix':
+        try:
+            os.chmod(data_dir, 0o700)
+        except OSError:
+            pass
     return data_dir
 
 
@@ -240,10 +245,11 @@ class DirectStashInterface:
 
     def _gql(self, query: str, variables: dict = None, timeout: int = 10) -> dict:
         import urllib.request
+        from shared.http_safety import safe_urlopen, read_limited, DEFAULT_MAX_JSON_BYTES
         payload = json.dumps({'query': query, 'variables': variables or {}}).encode()
         req = urllib.request.Request(self._url, data=payload, headers=self._headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read())
+        with safe_urlopen(req, timeout=timeout) as resp:
+            data = json.loads(read_limited(resp, DEFAULT_MAX_JSON_BYTES))
         if 'errors' in data:
             raise RuntimeError(data['errors'])
         return data.get('data') or {}
@@ -369,8 +375,9 @@ def fetch_plugin_settings_direct(server_conn: dict) -> dict:
         req.add_header('ApiKey', api_key)
 
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read())
+        from shared.http_safety import safe_urlopen, read_limited, DEFAULT_MAX_JSON_BYTES
+        with safe_urlopen(req, timeout=5) as resp:
+            data = json.loads(read_limited(resp, DEFAULT_MAX_JSON_BYTES))
         plugins = (data.get('data') or {}).get('configuration', {}).get('plugins', {})
         return plugins.get('Stash2Plex', {})
     except Exception as e:

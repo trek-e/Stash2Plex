@@ -13,6 +13,7 @@ is treated as "no scan history", i.e. scan anyway.
 
 import json
 import os
+import tempfile
 import time
 from typing import Optional
 
@@ -54,11 +55,8 @@ class ScanThrottle:
         return {}
 
     def _save(self, data: dict) -> None:
-        tmp_path = self.state_path + '.tmp'
         try:
-            with open(tmp_path, 'w') as f:
-                json.dump(data, f, indent=2)
-            os.replace(tmp_path, self.state_path)
+            _atomic_write_json(self.state_path, data)
         except OSError as e:
             log_debug(f"Failed to save scan throttle state: {e}")
 
@@ -96,3 +94,19 @@ class ScanThrottle:
 
 
 __all__ = ['ScanThrottle', 'DEFAULT_THROTTLE_INTERVAL_SECONDS']
+
+
+def _atomic_write_json(path: str, data, indent: int = 2) -> None:
+    """Write JSON atomically via an unpredictable mkstemp file (0o600) + os.replace."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=indent)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

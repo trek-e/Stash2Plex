@@ -18,6 +18,7 @@ values when building connection headers.
 
 import json
 import os
+import tempfile
 import uuid
 
 from shared.log import create_logger
@@ -59,8 +60,18 @@ def load_or_create_device_id(data_dir: str) -> str:
     log_info(f"Generated new device ID: {device_id[:8]}...")
 
     # Persist for future use
-    with open(id_file, 'w') as f:
-        json.dump({'device_id': device_id}, f, indent=2)
+    # Atomic write via unpredictable temp file (mkstemp creates it 0o600)
+    fd, tmp_path = tempfile.mkstemp(dir=data_dir, prefix='device_id.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump({'device_id': device_id}, f, indent=2)
+        os.replace(tmp_path, id_file)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
     return device_id
 

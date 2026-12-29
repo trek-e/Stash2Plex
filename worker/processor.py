@@ -19,6 +19,9 @@ from worker.stats import SyncStats
 # These are imported inside _update_metadata() where they're used
 
 from shared.log import create_logger
+from shared.http_safety import (
+    safe_urlopen, read_limited, DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_JSON_BYTES,
+)
 log_trace, log_debug, log_info, log_warn, log_error = create_logger("Worker")
 
 # Lazy imports to avoid module-level pollution in tests
@@ -1182,8 +1185,8 @@ class SyncWorker:
             if session_cookie:
                 req.add_header('Cookie', session_cookie)
 
-            with urllib.request.urlopen(req, timeout=30) as response:
-                return response.read()
+            with safe_urlopen(req, timeout=30) as response:
+                return read_limited(response, DEFAULT_MAX_IMAGE_BYTES)
         except urllib.error.URLError as e:
             status = getattr(e, 'code', None)
             status_part = f", status={status}" if status else ""
@@ -1288,8 +1291,8 @@ class SyncWorker:
         if session_cookie:
             req.add_header('Cookie', session_cookie)
 
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            result = json.loads(resp.read().decode())
+        with safe_urlopen(req, timeout=10) as resp:
+            result = json.loads(read_limited(resp, DEFAULT_MAX_JSON_BYTES).decode())
 
         scene = (result.get('data') or {}).get('findScene')
         if not scene:
@@ -2133,8 +2136,8 @@ class SyncWorker:
         session_cookie = getattr(self.config, 'stash_session_cookie', None)
         if session_cookie:
             req.add_header('Cookie', session_cookie)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            body = json.loads(resp.read().decode())
+        with safe_urlopen(req, timeout=15) as resp:
+            body = json.loads(read_limited(resp, DEFAULT_MAX_JSON_BYTES).decode())
         if body.get('errors') and not body.get('data'):
             raise RuntimeError(body['errors'][0].get('message', 'Stash query failed'))
         return body.get('data') or {}

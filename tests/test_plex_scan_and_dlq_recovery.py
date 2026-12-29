@@ -7,11 +7,16 @@ D4 (hydration errors classified permanent) is fixed separately for #10 and
 is not covered here.
 """
 
-import pickle
+import json
 import time
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+
+
+def _jb(obj):
+    """Serialize a job as JSON bytes (matches production storage format)."""
+    return json.dumps(obj).encode('utf-8')
 
 
 # =============================================================================
@@ -375,7 +380,7 @@ def _insert_dlq_entry(dlq, scene_id, error_type, failed_at):
         conn.execute(
             "INSERT INTO dead_letters (scene_id, job_data, error_type, failed_at) "
             "VALUES (?, ?, ?, datetime(?, 'unixepoch'))",
-            (scene_id, pickle.dumps(job), error_type, failed_at),
+            (scene_id, _jb(job), error_type, failed_at),
         )
         conn.commit()
 

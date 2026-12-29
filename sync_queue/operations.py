@@ -7,7 +7,7 @@ Stateless operations that work on queue instance passed in.
 import itertools
 import json
 import os
-import pickle
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -17,6 +17,16 @@ from shared.file_lock import lock_exclusive, unlock
 from shared.log import create_logger
 
 log_trace, log_debug, log_info, log_warn, log_error = create_logger("Queue")
+
+_TABLE_NAME_RE = re.compile(r'ack_queue_[A-Za-z0-9_]+')
+
+
+def _safe_table_name(name: str) -> str:
+    """Validate a table name before interpolating it into SQL."""
+    if not isinstance(name, str) or not re.fullmatch(_TABLE_NAME_RE, name):
+        raise ValueError(f"Unsafe queue table name: {name!r}")
+    return name
+
 
 # Simple counter for job IDs (resets on restart, used for log correlation only)
 _job_counter = itertools.count(1)
@@ -191,7 +201,7 @@ def get_stats(queue_path: str) -> dict:
                 'failed': 0
             }
 
-        table_name = table[0]
+        table_name = _safe_table_name(table[0])
 
         cursor = conn.execute(f'''
             SELECT status, COUNT(*) as count
@@ -255,7 +265,7 @@ def resume_orphaned_items(queue_path: str) -> int:
         if not table:
             return 0
 
-        table_name = table[0]
+        table_name = _safe_table_name(table[0])
         cursor = conn.execute(
             f"UPDATE {table_name} SET status = 1 WHERE status = 2"
         )
@@ -297,7 +307,7 @@ def clear_pending_items(queue_path: str) -> int:
         if not table:
             return 0
 
-        table_name = table[0]
+        table_name = _safe_table_name(table[0])
         cursor = conn.execute(
             f"DELETE FROM {table_name} WHERE status IN (0, 1, 2)"
         )
@@ -340,7 +350,7 @@ def get_queued_scene_statuses(
         if not table:
             return set(), set()
 
-        table_name = table[0]
+        table_name = _safe_table_name(table[0])
         conn.execute(
             f"CREATE INDEX IF NOT EXISTS idx_{table_name}_status_timestamp "
             f"ON {table_name}(status, timestamp)"
@@ -369,7 +379,7 @@ def get_queued_scene_statuses(
         completed_ids: set[int] = set()
         for status, raw_data in cursor:
             try:
-                job = pickle.loads(raw_data)
+                job = json.loads(bytes(raw_data).decode('utf-8'))
                 sid = job.get('scene_id')
                 if sid is not None:
                     if status == 5:

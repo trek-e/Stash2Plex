@@ -184,7 +184,7 @@ class TestDetectPathMap:
         '2': ['/shared/Show/S01/e1.mkv'],
     }
 
-    def plex(self, url, headers=None, params=None, timeout=None):
+    def plex(self, url, headers=None, params=None, timeout=None, **kwargs):
         if url.endswith('/library/sections'):
             return SECTIONS
         key = url.split('/library/sections/')[1].split('/')[0]
@@ -338,3 +338,21 @@ class TestEntryPoint:
         with patch.object(Stash2Plex.DirectStashInterface, '_gql', return_value={'ok': 1}) as gql:
             assert seen['gql']('query', {'a': 1}) == {'ok': 1}
         gql.assert_called_once_with('query', {'a': 1}, timeout=60)
+
+
+class TestSecurityGuards:
+    def test_rejects_non_http_scheme(self):
+        from plex import settings_ops
+        with pytest.raises(settings_ops.SettingsOpError):
+            settings_ops._check_url('file:///etc/passwd')
+
+    def test_blocks_metadata_ip(self):
+        from plex import settings_ops
+        with pytest.raises(settings_ops.SettingsOpError):
+            settings_ops._check_url('http://169.254.169.254/latest')
+
+    def test_get_disables_redirects(self):
+        from plex import settings_ops
+        with patch('requests.get', return_value=FakeResponse(body={'MediaContainer': {}})) as get:
+            settings_ops._plex_get('http://plex:32400', 't', '/', 5)
+        assert get.call_args.kwargs['allow_redirects'] is False

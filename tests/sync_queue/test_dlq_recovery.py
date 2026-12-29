@@ -5,12 +5,17 @@ Tests error classification, time-windowed queries, and idempotent recovery with
 three-gate validation (Plex health, deduplication, scene existence).
 """
 
-import pickle
+import json
 import sqlite3
 import time
 from unittest.mock import Mock, MagicMock, patch
 
 import pytest
+
+
+def _jb(obj):
+    """Serialize a job as JSON bytes (matches production storage format)."""
+    return json.dumps(obj).encode('utf-8')
 
 
 @pytest.fixture
@@ -126,7 +131,7 @@ class TestGetOutageDLQEntries:
             conn.execute(
                 "INSERT INTO dead_letters (scene_id, job_data, error_type, failed_at) "
                 "VALUES (?, ?, ?, datetime(?, 'unixepoch'))",
-                (100, pickle.dumps(job), "PlexServerDown", old_time)
+                (100, _jb(job), "PlexServerDown", old_time)
             )
             conn.commit()
 
@@ -147,7 +152,7 @@ class TestGetOutageDLQEntries:
             conn.execute(
                 "INSERT INTO dead_letters (scene_id, job_data, error_type, failed_at) "
                 "VALUES (?, ?, ?, datetime(?, 'unixepoch'))",
-                (100, pickle.dumps(job), "PlexPermanentError", now - 1800)
+                (100, _jb(job), "PlexPermanentError", now - 1800)
             )
             conn.commit()
 
@@ -169,7 +174,7 @@ class TestGetOutageDLQEntries:
             conn.execute(
                 "INSERT INTO dead_letters (scene_id, job_data, error_type, error_message, failed_at) "
                 "VALUES (?, ?, ?, ?, datetime(?, 'unixepoch'))",
-                (100, pickle.dumps(job), "PlexServerDown", "Server down", now - 1800)
+                (100, _jb(job), "PlexServerDown", "Server down", now - 1800)
             )
             conn.commit()
 
@@ -197,7 +202,7 @@ class TestGetOutageDLQEntries:
                 conn.execute(
                     "INSERT INTO dead_letters (scene_id, job_data, error_type, failed_at) "
                     "VALUES (?, ?, ?, datetime(?, 'unixepoch'))",
-                    (100 + i, pickle.dumps(job), "PlexServerDown", t)
+                    (100 + i, _jb(job), "PlexServerDown", t)
                 )
                 conn.commit()
 
@@ -225,7 +230,7 @@ class TestGetOutageDLQEntries:
                 conn.execute(
                     "INSERT INTO dead_letters (scene_id, job_data, error_type, failed_at) "
                     "VALUES (?, ?, ?, datetime(?, 'unixepoch'))",
-                    (100 + i, pickle.dumps(job), error_type, now - 1800)
+                    (100 + i, _jb(job), error_type, now - 1800)
                 )
                 conn.commit()
 
@@ -252,7 +257,7 @@ class TestGetOutageDLQEntries:
             conn.execute(
                 "INSERT INTO dead_letters (scene_id, job_data, error_type, failed_at) "
                 "VALUES (?, ?, ?, datetime(?, 'unixepoch'))",
-                (100, pickle.dumps(job), "PlexServerDown", start_time)
+                (100, _jb(job), "PlexServerDown", start_time)
             )
             conn.commit()
 
@@ -273,7 +278,7 @@ class TestGetOutageDLQEntries:
             conn.execute(
                 "INSERT INTO dead_letters (scene_id, job_data, error_type, failed_at) "
                 "VALUES (?, ?, ?, datetime(?, 'unixepoch'))",
-                (100, pickle.dumps(job), "PlexServerDown", end_time)
+                (100, _jb(job), "PlexServerDown", end_time)
             )
             conn.commit()
 
@@ -319,8 +324,8 @@ class TestRecoverOutageJobs:
 
         # Create DLQ entries
         dlq_entries = [
-            {"id": 1, "scene_id": 100, "job_data": pickle.dumps({"job_id": 1, "scene_id": 100, "data": {}})},
-            {"id": 2, "scene_id": 101, "job_data": pickle.dumps({"job_id": 2, "scene_id": 101, "data": {}})},
+            {"id": 1, "scene_id": 100, "job_data": _jb({"job_id": 1, "scene_id": 100, "data": {}})},
+            {"id": 2, "scene_id": 101, "job_data": _jb({"job_id": 2, "scene_id": 101, "data": {}})},
         ]
 
         result = recover_outage_jobs(
@@ -350,8 +355,8 @@ class TestRecoverOutageJobs:
         mock_get_queued.return_value = {100, 101}
 
         dlq_entries = [
-            {"id": 1, "scene_id": 100, "job_data": pickle.dumps({"job_id": 1, "scene_id": 100, "data": {}})},
-            {"id": 2, "scene_id": 101, "job_data": pickle.dumps({"job_id": 2, "scene_id": 101, "data": {}})},
+            {"id": 1, "scene_id": 100, "job_data": _jb({"job_id": 1, "scene_id": 100, "data": {}})},
+            {"id": 2, "scene_id": 101, "job_data": _jb({"job_id": 2, "scene_id": 101, "data": {}})},
         ]
 
         result = recover_outage_jobs(
@@ -380,7 +385,7 @@ class TestRecoverOutageJobs:
         mock_stash.find_scene.return_value = None
 
         dlq_entries = [
-            {"id": 1, "scene_id": 100, "job_data": pickle.dumps({"job_id": 1, "scene_id": 100, "data": {}})},
+            {"id": 1, "scene_id": 100, "job_data": _jb({"job_id": 1, "scene_id": 100, "data": {}})},
         ]
 
         result = recover_outage_jobs(
@@ -409,7 +414,7 @@ class TestRecoverOutageJobs:
             {
                 "id": 1,
                 "scene_id": 100,
-                "job_data": pickle.dumps({
+                "job_data": _jb({
                     "job_id": 1,
                     "scene_id": 100,
                     "update_type": "metadata",
@@ -450,7 +455,7 @@ class TestRecoverOutageJobs:
             {
                 "id": 1,
                 "scene_id": 100,
-                "job_data": pickle.dumps({
+                "job_data": _jb({
                     "job_id": 1,
                     "scene_id": 100,
                     "update_type": "metadata",
@@ -460,7 +465,7 @@ class TestRecoverOutageJobs:
             {
                 "id": 2,
                 "scene_id": 100,
-                "job_data": pickle.dumps({
+                "job_data": _jb({
                     "job_id": 2,
                     "scene_id": 100,
                     "update_type": "metadata",
@@ -503,10 +508,10 @@ class TestRecoverOutageJobs:
         )
 
         dlq_entries = [
-            {"id": 1, "scene_id": 100, "job_data": pickle.dumps({"job_id": 1, "scene_id": 100, "update_type": "metadata", "data": {}})},
-            {"id": 2, "scene_id": 101, "job_data": pickle.dumps({"job_id": 2, "scene_id": 101, "update_type": "metadata", "data": {}})},
-            {"id": 3, "scene_id": 102, "job_data": pickle.dumps({"job_id": 3, "scene_id": 102, "update_type": "metadata", "data": {}})},
-            {"id": 4, "scene_id": 103, "job_data": pickle.dumps({"job_id": 4, "scene_id": 103, "update_type": "metadata", "data": {}})},
+            {"id": 1, "scene_id": 100, "job_data": _jb({"job_id": 1, "scene_id": 100, "update_type": "metadata", "data": {}})},
+            {"id": 2, "scene_id": 101, "job_data": _jb({"job_id": 2, "scene_id": 101, "update_type": "metadata", "data": {}})},
+            {"id": 3, "scene_id": 102, "job_data": _jb({"job_id": 3, "scene_id": 102, "update_type": "metadata", "data": {}})},
+            {"id": 4, "scene_id": 103, "job_data": _jb({"job_id": 4, "scene_id": 103, "update_type": "metadata", "data": {}})},
         ]
 
         result = recover_outage_jobs(
@@ -537,7 +542,7 @@ class TestRecoverOutageJobs:
         mock_enqueue.side_effect = Exception("Queue full")
 
         dlq_entries = [
-            {"id": 1, "scene_id": 100, "job_data": pickle.dumps({"job_id": 1, "scene_id": 100, "update_type": "metadata", "data": {}})},
+            {"id": 1, "scene_id": 100, "job_data": _jb({"job_id": 1, "scene_id": 100, "update_type": "metadata", "data": {}})},
         ]
 
         result = recover_outage_jobs(
@@ -561,7 +566,7 @@ class TestRecoverOutageJobs:
         mock_stash.find_scene.return_value = {"id": 100}
 
         dlq_entries = [
-            {"id": 1, "scene_id": 100, "job_data": pickle.dumps({"job_id": 1, "scene_id": 100, "update_type": "metadata", "data": {}})},
+            {"id": 1, "scene_id": 100, "job_data": _jb({"job_id": 1, "scene_id": 100, "update_type": "metadata", "data": {}})},
         ]
 
         # First run: queue is empty
@@ -585,10 +590,12 @@ class TestRecoverOutageJobsRealSQLite:
 
     @pytest.fixture
     def real_queue(self, tmp_path):
+        import persistqueue.serializers.json as json_serializer
         from persistqueue import SQLiteAckQueue
 
         q = SQLiteAckQueue(
-            str(tmp_path / "queue"), auto_commit=True, multithreading=True, auto_resume=False
+            str(tmp_path / "queue"), auto_commit=True, multithreading=True,
+            auto_resume=False, serializer=json_serializer,
         )
         yield q
         close = getattr(q, "close", None)

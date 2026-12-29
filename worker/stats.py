@@ -8,6 +8,7 @@ type aggregation.
 
 import json
 import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Dict
@@ -187,10 +188,7 @@ class SyncStats:
         if parent_dir:
             os.makedirs(parent_dir, exist_ok=True)
 
-        temp_path = filepath + '.tmp'
-        with open(temp_path, 'w') as f:
-            json.dump(self.to_dict(), f, indent=2)
-        os.replace(temp_path, filepath)
+        _atomic_write_json(filepath, self.to_dict())
 
     # Sanity ceiling: if any counter exceeds this, file is corrupted
     _MAX_SANE_VALUE = 10_000_000
@@ -238,3 +236,19 @@ class SyncStats:
             high_confidence_matches=data.get('high_confidence_matches', 0),
             low_confidence_matches=data.get('low_confidence_matches', 0),
         )
+
+
+def _atomic_write_json(path: str, data, indent: int = 2) -> None:
+    """Write JSON atomically via an unpredictable mkstemp file (0o600) + os.replace."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=indent)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

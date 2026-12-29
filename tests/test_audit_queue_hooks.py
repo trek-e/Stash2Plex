@@ -2,7 +2,7 @@
 
 import json
 import os
-import pickle
+import json
 import sqlite3
 import sys
 import threading
@@ -11,6 +11,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+
+def _jb(obj):
+    """Serialize a job as JSON bytes (matches production storage format)."""
+    return json.dumps(obj).encode('utf-8')
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +225,7 @@ class TestQueueDedupSinglePassH7:
             ).fetchone()[0]
             conn.execute(
                 f"INSERT INTO {table} (data, timestamp, status) VALUES (?, ?, 5)",
-                (pickle.dumps({"scene_id": 999}), old_ts),
+                (_jb({"scene_id": 999}), old_ts),
             )
             conn.commit()
         finally:

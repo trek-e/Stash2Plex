@@ -56,7 +56,7 @@ def _get_word_for_segment(segment: str) -> str:
     if segment in _segment_map:
         return _segment_map[segment]
 
-    h = hashlib.md5(segment.encode('utf-8', errors='replace')).hexdigest()
+    h = hashlib.md5(segment.encode('utf-8', errors='replace'), usedforsecurity=False).hexdigest()
     index = int(h[:8], 16) % len(WORD_LIST)
     word = WORD_LIST[index]
 
