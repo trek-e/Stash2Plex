@@ -564,6 +564,21 @@ class TestWorker:
         assert 'actor[].tag.tag-' not in edits
         assert reload is True and not result.has_warnings
 
+    def test_preserve_mode_queues_thumb_verification(self, worker):
+        from validation.errors import PartialSyncResult
+        worker.config.preserve_plex_edits = True
+        item = MagicMock()
+        item.actors = [actor('Plex Name', 'http://192.168.1.10:9999/performer/1/image?apikey=secret')]
+        pending = []
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(worker, '_choose_performer_photos',
+                      lambda it, names, current: {'Plex Name': 'https://cdn/p.jpg'})
+            reload = worker._sync_performers(item, {'performers': ['Stash Name']}, PartialSyncResult(), False, pending)
+        assert reload is True
+        assert len(pending) == 1
+        assert pending[0]['thumbs'] == {'Plex Name': 'https://cdn/p.jpg'}
+        assert pending[0]['retry_edits']['actor[0].tag.thumb'] == 'https://cdn/p.jpg'
+
     def test_preserve_mode_with_nothing_to_fix_writes_nothing(self, worker):
         worker.config.preserve_plex_edits = True
         item = MagicMock()
@@ -715,3 +730,54 @@ class TestDefects:
         assert 'https://cdn/x.jpg' not in photos._cache['showable']
         assert photos._server_photos == {}
         assert json.load(open(tmp_path / 'performer_photos.json'))['assigned'] == {}
+
+
+class TestLegacyStashUrls:
+
+    @pytest.mark.parametrize('url, expected', [
+        ('http://plex2.nomorestars.com:9999/performer/765/image?t=1759808685&apikey=secret', True),
+        ('http://192.168.1.20:9999/performer/42/image', True),
+        ('https://media.example.com/stash/performer/42/image/', True),
+        ('https://example.com/img?ApiKey=abc', True),
+        ('https://stashdb.org/images/62087964-f437-45cc-b89d-ff25b1a5525e', False),
+        ('http://127.0.0.1:32400/library/metadata/12345/file?url=upload%3A%2F%2Fposters%2Fabc', False),
+        ('', False),
+        (None, False),
+    ])
+    def test_is_stash_performer_url(self, url, expected):
+        assert pp._is_stash_performer_url(url) is expected
+
+    def test_legacy_stash_url_that_plex_transcodes_is_still_replaced(self, tmp_path):
+        legacy = 'http://plex2.nomorestars.com:9999/performer/765/image?t=1759808685&apikey=secret'
+        stashdb_url = 'https://stashdb.org/images/8f1d1567-d77a-48a9-a4ab-1f5a477d81ca'
+        server = FakeServer({legacy, stashdb_url})
+        p = performer('765', 'Natasha Nice', links=[(STASHDB['endpoint'], 's-765')])
+        post = box_answers({(STASHDB['endpoint'], 's-765'): stashdb_url})
+        photos = make(stash([p]), post, data_dir=str(tmp_path))
+        chosen = photos.choose(plex_item(server), 1, ['Natasha Nice'], {'natasha nice': legacy}, IDENT)
+        assert chosen == {'Natasha Nice': stashdb_url}
+        assert legacy not in server.checked
+        saved = json.loads((tmp_path / 'performer_photos.json').read_text())
+        assert 'apikey=' not in json.dumps(saved)
+        assert legacy not in saved['showable']
+
+    def test_cached_legacy_stash_urls_are_purged_on_load_and_save(self, tmp_path):
+        legacy = 'http://plex2.nomorestars.com:9999/performer/765/image?t=1&apikey=secret'
+        stashdb_url = 'https://stashdb.org/images/8f1d1567-d77a-48a9-a4ab-1f5a477d81ca'
+        (tmp_path / 'performer_photos.json').write_text(json.dumps({
+            'showable': {legacy: {'ok': True, 'at': 1000.0}},
+            'stashbox': {},
+            'assigned': {'765': legacy},
+            'uploads': [],
+        }))
+        server = FakeServer({legacy, stashdb_url})
+        p = performer('765', 'Natasha Nice', links=[(STASHDB['endpoint'], 's-765')])
+        post = box_answers({(STASHDB['endpoint'], 's-765'): stashdb_url})
+        photos = make(stash([p]), post, data_dir=str(tmp_path), clock=lambda: 1001.0)
+        assert photos._cache['showable'] == {}
+        assert photos._cache['assigned'] == {}
+        chosen = photos.choose(plex_item(server), 1, ['Natasha Nice'], {'natasha nice': legacy}, IDENT)
+        assert chosen == {'Natasha Nice': stashdb_url}
+        saved = json.loads((tmp_path / 'performer_photos.json').read_text())
+        assert saved['assigned'] == {'765': stashdb_url}
+        assert legacy not in saved['showable']

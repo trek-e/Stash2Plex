@@ -35,6 +35,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import time
 import urllib.request
 
@@ -42,7 +43,7 @@ from shared.http_safety import (
     safe_urlopen, read_limited, open_image_safe, DEFAULT_MAX_JSON_BYTES,
 )
 from typing import Callable, Optional
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from shared.log import create_logger
 log_trace, log_debug, log_info, log_warn, log_error = create_logger("PerformerPhotos")
@@ -87,6 +88,32 @@ def _endpoint_key(endpoint: str) -> str:
 def _is_stash_default_image(image_path: Optional[str]) -> bool:
     """Stash serves a silhouette for performers without a photo, marked default=true."""
     return not image_path or 'default=true' in image_path
+
+
+_STASH_PERFORMER_IMAGE_PATH = re.compile(r'/performer/\d+/image/?$', re.IGNORECASE)
+
+
+def _is_stash_performer_url(url: Optional[str]) -> bool:
+    """True for legacy Stash-hosted performer image URLs (e.g. Stashplexagent.bundle).
+
+    Plex Media Server on the same host/LAN can sometimes fetch these via
+    /photo/:/transcode (returning 200), but Plex clients cannot reliably load
+    them (mixed content or unreachable Stash port) and they often embed a
+    live Stash ``apikey`` in the query string.
+    """
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if _STASH_PERFORMER_IMAGE_PATH.search(parts.path or ''):
+        return True
+    if parts.query:
+        params = parse_qs(parts.query, keep_blank_values=True)
+        if any(k.lower() == 'apikey' for k in params):
+            return True
+    return False
 
 
 def prepare_photo(data: bytes) -> Optional[bytes]:
@@ -205,9 +232,15 @@ class PerformerPhotos:
                 raise ValueError('not an object')
             for k in ('showable', 'stashbox'):
                 if isinstance(loaded.get(k), dict):
-                    cache[k] = {u: v for u, v in loaded[k].items() if isinstance(v, dict)}
+                    cache[k] = {
+                        u: v for u, v in loaded[k].items()
+                        if isinstance(v, dict) and (k != 'showable' or not _is_stash_performer_url(u))
+                    }
             if isinstance(loaded.get('assigned'), dict):
-                cache['assigned'] = {p: u for p, u in loaded['assigned'].items() if isinstance(u, str)}
+                cache['assigned'] = {
+                    p: u for p, u in loaded['assigned'].items()
+                    if isinstance(u, str) and not _is_stash_performer_url(u)
+                }
             if isinstance(loaded.get('uploads'), list):
                 cache['uploads'] = [r for r in loaded['uploads'] if isinstance(r, str)]
         except Exception as e:
@@ -221,7 +254,11 @@ class PerformerPhotos:
         # Drop what has expired so the file doesn't grow forever.
         self._cache['showable'] = {
             u: v for u, v in self._cache['showable'].items()
-            if now - v.get('at', 0) < (SHOWABLE_TTL if v.get('ok') else NOT_SHOWABLE_TTL)}
+            if not _is_stash_performer_url(u)
+            and now - v.get('at', 0) < (SHOWABLE_TTL if v.get('ok') else NOT_SHOWABLE_TTL)}
+        self._cache['assigned'] = {
+            p: u for p, u in self._cache['assigned'].items()
+            if not _is_stash_performer_url(u)}
         self._cache['stashbox'] = {
             k: v for k, v in self._cache['stashbox'].items()
             if now - v.get('at', 0) < (STASHBOX_TTL if v.get('url') else STASHBOX_EMPTY_TTL)}
@@ -242,7 +279,7 @@ class PerformerPhotos:
         None when Plex couldn't be asked: that is not remembered, and callers
         treat it as "don't know".
         """
-        if not url:
+        if not url or _is_stash_performer_url(url):
             return False
         now = self._clock()
         seen = self._cache['showable'].get(url)

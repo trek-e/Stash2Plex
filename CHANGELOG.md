@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.5] - 2026-12-30
+
+### Fixed
+
+- **Performer photos (legacy Stash URLs)**: treats legacy Stash-hosted actor thumb URLs (`/performer/<id>/image` or URLs containing `apikey=`) as unshowable even when Plex's local photo transcoder returns `200`, automatically replacing them with public stash-box URLs (or Plex uploads in `auto` mode), purging any cached legacy URLs from `performer_photos.json`, and running thumb-persistence verification/retry under `preserve_plex_edits=True`.
+
 ## [1.7.4] - 2026-12-29
 
 ### Added

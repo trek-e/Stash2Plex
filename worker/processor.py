@@ -2059,9 +2059,15 @@ class SyncWorker:
                 if not photos:
                     log_trace("Preserving existing Plex performers (preserve_plex_edits=True)")
                     return False
-                plex_item.edit(**self._actor_edits(current_actors, photos, current_photos))
+                actor_edits = self._actor_edits(current_actors, photos, current_photos)
+                plex_item.edit(**actor_edits)
                 log_info(f"Set performer photos for {', '.join(photos)}")
-                result.add_success('performers')
+                pending_verifications.append({
+                    'field': 'performers', 'attr': 'actors', 'expected': [],
+                    'success_log': f"Verified performer photos for {', '.join(photos)}",
+                    'thumbs': dict(photos),
+                    'retry_edits': actor_edits,
+                })
                 return True
             except Exception as e:
                 log_warn(f" Failed to set performer photos: {e}")
