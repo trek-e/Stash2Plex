@@ -36,6 +36,9 @@ class FakeServer:
     def __init__(self, showable=(), known=None):
         self.showable = set(showable)
         self.known = known or {}
+        self.show_self = True
+        self.show_prefix = None
+        self._baseurl = 'http://plex:32400'
         self.checked = []
         self.queries = []
         self._session = MagicMock()
@@ -54,7 +57,7 @@ class FakeServer:
         target = parse_qs(urlsplit(url).query)['url'][0]
         self.checked.append(target)
         resp = MagicMock()
-        ok = target in self.showable
+        ok = target in self.showable or bool(self.show_prefix and target.startswith(self.show_prefix)) or (self.show_self and target.startswith(('http://127.0.0.1', 'https://127.0.0.1')))
         resp.status_code = 200 if ok else 404
         resp.headers = {'Content-Type': 'image/jpeg' if ok else 'text/html'}
         return resp
@@ -655,3 +658,60 @@ class TestSetting:
         with patch('validation.config.log_warn') as warn:
             assert self._config(performer_photos='sometimes').performer_photos == 'auto'
         assert "'sometimes'" in warn.call_args.args[0]
+
+
+class TestDefects:
+
+    def test_disambiguation_distinguishes_same_named_performers(self):
+        a = performer('1', 'Mike', links=[(STASHDB['endpoint'], 's-1')])
+        b = performer('2', 'Mike', links=[(STASHDB['endpoint'], 's-2')])
+        a['disambiguation'], b['disambiguation'] = 'tall', 'short'
+        post = box_answers({(STASHDB['endpoint'], 's-1'): 'https://cdn/1.jpg',
+                            (STASHDB['endpoint'], 's-2'): 'https://cdn/2.jpg'})
+        server = FakeServer({'https://cdn/1.jpg', 'https://cdn/2.jpg'})
+        photos = make(stash([a, b]), post, mode='stash-box')
+        photos.include_disambiguation = True
+        chosen = photos.choose(plex_item(server), 1, ['Mike (tall)', 'Mike (short)'], {}, IDENT)
+        assert chosen == {'Mike (tall)': 'https://cdn/1.jpg', 'Mike (short)': 'https://cdn/2.jpg'}
+
+    def test_disambiguation_flag_and_query(self):
+        assert PerformerPhotos(None, None, include_disambiguation=1).include_disambiguation is True
+        assert make(stash([])).include_disambiguation is False
+        assert 'disambiguation' in pp._SCENE_PERFORMERS_QUERY
+        assert pp._format_performer_name({'name': 'A', 'disambiguation': ''}, True) == 'A'
+
+    def test_upload_url_uses_plex_port_when_different(self):
+        server = FakeServer()
+        server._baseurl = 'https://plex.local:9443'
+        server.show_self = False
+        server.show_prefix = 'https://127.0.0.1:9443'
+        chosen = make(stash([performer()])).choose(plex_item(server), 1, ['Jane Doe'], {}, IDENT)
+        assert chosen['Jane Doe'].startswith('https://127.0.0.1:9443/')
+
+    def test_upload_not_used_when_plex_cannot_show_it(self):
+        server = FakeServer()
+        server.show_self = False
+        photos = make(stash([performer()]))
+        assert photos.choose(plex_item(server), 1, ['Jane Doe'], {}, IDENT) == {}
+        assert photos._cache['assigned'] == {}
+        assert not any(v.get('ok') for k, v in photos._cache['showable'].items() if '127.0.0.1' in k)
+
+    def test_a_skipped_site_does_not_block_the_upload_fallback(self):
+        def post(url, payload, headers, timeout):
+            return {'errors': [{'message': 'not authorized'}], 'data': None}
+        a = performer('1', 'A', links=[(STASHDB['endpoint'], 's-1')])
+        item = plex_item(FakeServer())
+        chosen = make(stash([a]), post).choose(item, 1, ['A'], {}, IDENT)
+        assert 'A' in chosen
+        item.uploadPoster.assert_called_once()
+
+    def test_invalidate_assigned(self, tmp_path):
+        photos = make(stash([]), data_dir=str(tmp_path))
+        photos._cache['assigned']['7'] = 'https://cdn/x.jpg'
+        photos._cache['showable']['https://cdn/x.jpg'] = {'ok': True, 'at': 1000.0}
+        photos._server_photos = {'jane': 'https://cdn/x.jpg'}
+        photos.invalidate_assigned('Jane', pid='7')
+        assert photos._cache['assigned'] == {}
+        assert 'https://cdn/x.jpg' not in photos._cache['showable']
+        assert photos._server_photos == {}
+        assert json.load(open(tmp_path / 'performer_photos.json'))['assigned'] == {}

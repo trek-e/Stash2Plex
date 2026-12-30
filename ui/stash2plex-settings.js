@@ -42,7 +42,7 @@
     {
       key: 'sync', title: 'What to sync', fields: [
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline', 'sync_date',
-        'sync_performers', 'performer_photos', 'sync_tags', 'max_tags', 'sync_poster', 'poster_style',
+        'sync_performers', 'performer_photos', 'performer_disambiguation', 'sync_tags', 'max_tags', 'sync_poster', 'poster_style',
         'poster_backdrop_visibility', 'sync_background', 'preserve_plex_edits']
     },
     {
@@ -73,6 +73,7 @@
     sync_date: 'sync_master', sync_performers: 'sync_master', sync_tags: 'sync_master',
     sync_poster: 'sync_master', sync_background: 'sync_master', sync_collection: 'sync_master',
     max_tags: 'sync_tags', poster_style: 'sync_poster', performer_photos: 'sync_performers',
+    performer_disambiguation: 'sync_performers',
     collection_site_prefix: 'sync_collection', collection_network: 'sync_collection',
     collection_network_prefix: 'collection_network', collection_details: 'sync_collection',
     collection_text_posters: 'collection_details', collection_sort_ignore_prefix: 'sync_collection',
@@ -102,7 +103,7 @@
     enabled: true, sync_master: true, sync_studio: true, sync_summary: true, sync_tagline: true,
     sync_date: true, sync_performers: true, sync_tags: true, sync_poster: true,
     sync_background: true, sync_collection: true, collection_details: true,
-    collection_network: false, preserve_plex_edits: false, strict_matching: true,
+    collection_network: false, performer_disambiguation: false, preserve_plex_edits: false, strict_matching: true,
     poster_style: 'fit', poster_backdrop_visibility: 25, performer_photos: 'auto',
     show_sync_buttons: true,
   };

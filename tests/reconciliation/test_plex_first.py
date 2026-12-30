@@ -135,13 +135,13 @@ class TestStashRoots:
 class TestIndexStashPaths:
     def test_keyset_pages_and_exact_match(self):
         scenes = {i: [f'/data/s{i}.mp4'] for i in range(1, 8)}
-        scenes[8] = ['/data/other/s8.mp4', '/data/s9.mp4']  # only first file counts
+        scenes[8] = ['/data/other/s8.mp4', '/data/s9.mp4']  # a merged scene: any file counts
         stash = FakeStash(scenes)
         wanted = _index(*[(p, p) for p in ('/data/s2.mp4', '/data/s7.mp4', '/data/s9.mp4', '/data/gone.mp4')])
 
         found = index_stash_paths(stash, wanted, ['/data'], page_size=3)
 
-        assert found == {'/data/s2.mp4': '2', '/data/s7.mp4': '7'}
+        assert found == {'/data/s2.mp4': '2', '/data/s7.mp4': '7', '/data/s9.mp4': '8'}
         calls = stash.index_calls()
         assert [c['f']['id']['value'] for c in calls] == [0, 3, 6]
         assert all(c['f']['path'] == {'value': '"/data"', 'modifier': 'INCLUDES'} for c in calls)

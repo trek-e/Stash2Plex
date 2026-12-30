@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`performer_disambiguation` setting**: appends the Stash performer disambiguation in parentheses (`Mike (2)`) so Plex keeps same-named performers separate. Off by default.
+
+### Fixed
+
+- **Merged scenes**: a scene with several files now matches Plex by any of its files in hooks, reconciliation and Plex-first lookups, not only the first.
+- **Matcher logging**: LOW-confidence candidate logs list every file path of each candidate.
+
 ## [1.7.3] - 2026-12-28
 
 ### Security

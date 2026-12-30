@@ -272,7 +272,7 @@ class DirectStashInterface:
                     files { path }
                     paths { screenshot stream }
                     studio { id name image_path parent_studio { id name details } }
-                    performers { name image_path tags { id name } }
+                    performers { name disambiguation image_path tags { id name } }
                     tags { id name }
                     stash_ids { stash_id endpoint }
                     organized
@@ -889,6 +889,7 @@ def handle_hook(hook_context: dict, stash=None, server_connection=None):
             is_identification=True,
             scan_already_checked=True,
             defer_scene_fetch=True,
+            config=config,
         )
         # Identification hooks are the signal that queue work may be waiting.
         # Trigger even when enqueue returned False, because False can mean
@@ -1913,7 +1914,9 @@ def handle_scene_sync(raw_ids, stash):
     already-synced check, because the user asked for these scenes by hand.
     The caller's usual queue drain then processes the jobs.
     """
-    from validation.scene_extractor import extract_scene_metadata, get_scene_file_path
+    from validation.scene_extractor import (
+        extract_scene_metadata, get_scene_file_path, get_scene_file_paths,
+    )
 
     if not stash:
         log_error("No Stash connection available")
@@ -1948,8 +1951,12 @@ def handle_scene_sync(raw_ids, stash):
         if not file_path:
             no_file += 1
             continue
-        job_data = extract_scene_metadata(scene)
+        job_data = extract_scene_metadata(
+            scene,
+            include_disambiguation=getattr(config, 'performer_disambiguation', False) is True,
+        )
         job_data['path'] = file_path
+        job_data['file_paths'] = get_scene_file_paths(scene)
         # Not deduplicated against recently completed syncs: the user asked
         # for these scenes again, so a sync in the last week doesn't count.
         result = queue_manager.try_enqueue(
@@ -1980,7 +1987,9 @@ def handle_bulk_sync(mode: str, stash, libraries=None):
         stash: StashInterface for GQL queries.
         libraries: With 'all', these Plex libraries instead of plex_library.
     """
-    from validation.scene_extractor import extract_scene_metadata, get_scene_file_path
+    from validation.scene_extractor import (
+        extract_scene_metadata, get_scene_file_path, get_scene_file_paths,
+    )
 
     if not stash:
         log_error("No Stash connection available")
@@ -2015,8 +2024,12 @@ def handle_bulk_sync(mode: str, stash, libraries=None):
                 already_synced += 1
                 continue
 
-            job_data = extract_scene_metadata(scene)
+            job_data = extract_scene_metadata(
+                scene,
+                include_disambiguation=getattr(config, 'performer_disambiguation', False) is True,
+            )
             job_data['path'] = file_path
+            job_data['file_paths'] = get_scene_file_paths(scene)
             if scene.get('_plex_listing'):
                 job_data['plex_listing'] = scene['_plex_listing']
 
@@ -2051,7 +2064,7 @@ _BATCH_FRAGMENT = """
     updated_at
     files { path }
     studio { name }
-    performers { name }
+    performers { name disambiguation }
     tags { name }
     paths { screenshot preview }
 """
@@ -2106,11 +2119,15 @@ def _note_plex_listing(result) -> None:
     if not listed:
         return
     for scene in result.scenes:
-        files = scene.get('files') or []
-        path = files[0].get('path') if files else None
-        if not path:
+        from validation.scene_extractor import get_scene_file_paths
+        paths = get_scene_file_paths(scene)
+        if not paths:
             continue
-        holding = sorted({entry.library for entry in result.plex_files.get(path) or []})
+        holding = sorted({
+            entry.library
+            for path in paths
+            for entry in result.plex_files.get(path) or []
+        })
         scene['_plex_listing'] = {'libraries': listed, 'holding': holding}
 
 
@@ -2127,13 +2144,11 @@ def _prime_match_cache(result) -> None:
     primed = 0
     try:
         for scene in result.scenes:
-            files = scene.get('files') or []
-            path = files[0].get('path') if files else None
-            if not path:
-                continue
-            for entry in result.plex_files.get(path) or []:
-                cache.set_match(entry.library, path, entry.key)
-                primed += 1
+            from validation.scene_extractor import get_scene_file_paths
+            for path in get_scene_file_paths(scene):
+                for entry in result.plex_files.get(path) or []:
+                    cache.set_match(entry.library, path, entry.key)
+                    primed += 1
     except Exception as e:
         log_debug(f"Priming the match cache stopped early: {e}")
     finally:

@@ -42,7 +42,7 @@ from shared.http_safety import (
     safe_urlopen, read_limited, open_image_safe, DEFAULT_MAX_JSON_BYTES,
 )
 from typing import Callable, Optional
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from shared.log import create_logger
 log_trace, log_debug, log_info, log_warn, log_error = create_logger("PerformerPhotos")
@@ -70,7 +70,7 @@ _CACHE_FILE = 'performer_photos.json'
 _SCENE_PERFORMERS_QUERY = """
 query ScenePerformers($id: ID!) {
     findScene(id: $id) {
-        performers { id name image_path stash_ids { endpoint stash_id } }
+        performers { id name disambiguation image_path stash_ids { endpoint stash_id } }
     }
 }
 """
@@ -131,6 +131,30 @@ def _post_json(url: str, payload: dict, headers: dict, timeout: float) -> dict:
         return json.loads(read_limited(resp, DEFAULT_MAX_JSON_BYTES).decode())
 
 
+def _format_performer_name(performer: dict, include_disambiguation: bool) -> str:
+    """The performer's name, as 'Name (disambiguation)' when asked and one is set."""
+    name = performer.get('name') or ''
+    disambig = (performer.get('disambiguation') or '').strip()
+    if include_disambiguation and disambig:
+        return f"{name} ({disambig})"
+    return name
+
+
+def _self_urls(server) -> list:
+    """Loopback addresses Plex may use for itself, the server's own port first."""
+    urls = []
+    try:
+        parts = urlsplit(getattr(server, '_baseurl', None) or '')
+        port = parts.port
+        if parts.scheme in ('http', 'https') and port and (parts.scheme != 'http' or port != 32400):
+            urls.append(f"{parts.scheme}://127.0.0.1:{port}")
+    except (ValueError, TypeError, AttributeError):
+        pass
+    if PLEX_SELF_URL not in urls:
+        urls.append(PLEX_SELF_URL)
+    return urls
+
+
 def _is_url_map(value) -> bool:
     return isinstance(value, dict)
 
@@ -146,6 +170,7 @@ class PerformerPhotos:
         mode: str = 'auto',
         post_json: Callable[..., dict] = _post_json,
         clock: Callable[[], float] = time.time,
+        include_disambiguation: bool = False,
     ):
         """
         Args:
@@ -156,6 +181,7 @@ class PerformerPhotos:
         """
         self.stash_graphql = stash_graphql
         self.fetch_stash_image = fetch_stash_image
+        self.include_disambiguation = bool(include_disambiguation)
         self.mode = mode if mode in MODES else 'auto'
         self._post_json = post_json
         self._clock = clock
@@ -272,6 +298,23 @@ class PerformerPhotos:
 
     # --- stash-box ---------------------------------------------------------
 
+    def invalidate_assigned(self, name: str, pid: Optional[str] = None, url: Optional[str] = None) -> None:
+        """Forget a photo address Plex didn't keep, so it is chosen afresh next time."""
+        if pid is not None and url is None:
+            url = self._cache['assigned'].get(str(pid))
+        if pid is not None:
+            self._cache['assigned'].pop(str(pid), None)
+        if url:
+            for k in [k for k, v in self._cache['assigned'].items() if v == url]:
+                del self._cache['assigned'][k]
+            self._cache['showable'].pop(url, None)
+        if self._server_photos is not None:
+            key = (name or '').casefold()
+            if url is None or self._server_photos.get(key) == url:
+                self._server_photos.pop(key, None)
+        self._dirty = True
+        self.save()
+
     def _stash_boxes(self) -> Optional[list]:
         """Stash's stash-box sites in its settings' order; None if Stash didn't answer."""
         if self._boxes is None:
@@ -353,7 +396,11 @@ class PerformerPhotos:
                 continue
             url, answered = self.stashbox_photo(box, stash_id)
             if not answered:
-                settled = False
+                if self._site_failures.get(_endpoint_key(box['endpoint']), 0) >= SITE_FAILURE_LIMIT:
+                    log_info(f"{box.get('name') or box['endpoint']} is being skipped; "
+                             f"'auto' mode falls back to the Stash photo upload")
+                else:
+                    settled = False
                 continue
             if url:
                 can_show = self.plex_can_show(server, url)
@@ -363,6 +410,10 @@ class PerformerPhotos:
                     settled = False
         return None, settled
 
+    @staticmethod
+    def _from_box_fallback_note(performer: dict) -> bool:
+        return bool(performer.get('stash_ids'))
+
     def _upload(self, plex_item, performer: dict) -> Optional[str]:
         """Upload the performer's Stash photo to plex_item; Plex's address for it."""
         image_path = performer.get('image_path')
@@ -370,6 +421,8 @@ class PerformerPhotos:
             return None
         photo = prepare_photo(self.fetch_stash_image(image_path) or b'')
         if not photo:
+            log_warn(f"Not uploading a photo of {performer['name']}: Stash's image couldn't be read "
+                     f"(Pillow missing for WebP, or not an image)")
             return None
         ours = set(self._cache['uploads'])
         posters = list(plex_item.posters())
@@ -379,7 +432,7 @@ class PerformerPhotos:
             # still the scene's poster: put a real poster back first.
             restore = next((p for p in posters if getattr(p, 'ratingKey', None) not in ours), None)
             if restore is None:
-                log_debug(f"Not uploading a photo of {performer['name']}: the scene has no poster of its own")
+                log_warn(f"Not uploading a photo of {performer['name']}: the scene has no poster of its own")
                 return None
             plex_item.setPoster(restore)
             log_info("Put the scene's poster back in place of a performer photo")
@@ -387,7 +440,7 @@ class PerformerPhotos:
         if selected is None:
             # Uploading would make the photo the scene's poster, with nothing
             # to put back.
-            log_debug(f"Not uploading a photo of {performer['name']}: the scene has no poster selected")
+            log_info(f"Not uploading a photo of {performer['name']}: no poster selected on the scene")
             return None
         ref = 'upload://posters/' + hashlib.sha1(photo, usedforsecurity=False).hexdigest()
         if ref not in ours:
@@ -402,7 +455,16 @@ class PerformerPhotos:
                 plex_item.setPoster(selected)
             except Exception:
                 plex_item.setPoster(selected)  # once more; a second failure is reported
-        return f"{PLEX_SELF_URL}/library/metadata/{plex_item.ratingKey}/file?url={quote(ref, safe='')}"
+        server = plex_item._server
+        path = f"/library/metadata/{plex_item.ratingKey}/file?url={quote(ref, safe='')}"
+        for base in _self_urls(server):
+            url = base + path
+            if self.plex_can_show(server, url):
+                return url
+            self._cache['showable'].pop(url, None)
+        log_warn(f"Plex couldn't show the uploaded photo of {performer['name']} (tried "
+                 f"{', '.join(_self_urls(server))}); not using it")
+        return None
 
     def choose(self, plex_item, scene_id, names: list, current: dict, canon: Callable[[str], str]) -> dict:
         """New photos for the performers that need one.
@@ -432,7 +494,7 @@ class PerformerPhotos:
             return {}
         by_name = {}
         for p in self._scene_performers(scene_id):
-            by_name.setdefault(canon(p['name']).casefold(), p)
+            by_name.setdefault(canon(_format_performer_name(p, self.include_disambiguation)).casefold(), p)
         chosen = {}
         for name in needed:
             performer = by_name.get(name.casefold())
@@ -449,14 +511,14 @@ class PerformerPhotos:
             if url is None:
                 url, settled = self._from_stash_box(server, performer)
             if url is None and self.mode == 'auto':
+                if self._from_box_fallback_note(performer):
+                    log_info(f"No stash-box photo for {name}: falling back to uploading the Stash photo")
                 if not settled:
-                    log_debug(f"Photo for {name} left for a later sync: a site or Plex didn't answer")
+                    log_info(f"Photo for {name} left for a later sync: a site or Plex didn't answer")
                     continue
                 url = self._upload(plex_item, performer)
-                if url:
-                    self._cache['showable'][url] = {'ok': True, 'at': self._clock()}
             if url is None:
-                log_debug(f"No photo Plex can show for {name}")
+                log_info(f"No photo Plex can show for {name}")
                 continue
             if url != self._cache['assigned'].get(pid):
                 self._cache['assigned'][pid] = url

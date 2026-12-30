@@ -1267,7 +1267,7 @@ class SyncWorker:
                 rating100
                 files { path }
                 studio { name }
-                performers { name }
+                performers { name disambiguation }
                 tags { name }
                 paths { screenshot }
             }
@@ -1298,19 +1298,27 @@ class SyncWorker:
         if not scene:
             raise PermanentError(f"Scene {scene_id} not found in Stash during deferred hydration")
 
-        files = scene.get('files') or []
-        path = files[0].get('path') if files and isinstance(files[0], dict) else None
+        from validation.scene_extractor import format_performer_name, get_scene_file_paths
+        file_paths = get_scene_file_paths(scene)
+        path = file_paths[0] if file_paths else None
         if not path:
             raise PermanentError(f"Scene {scene_id} has no file path during deferred hydration")
 
         studio = scene.get('studio') or {}
-        performers = [p.get('name') for p in (scene.get('performers') or []) if isinstance(p, dict) and p.get('name')]
+        with_disambiguation = getattr(self.config, 'performer_disambiguation', False) is True
+        performers = [
+            n for n in (
+                format_performer_name(p, include_disambiguation=with_disambiguation)
+                for p in (scene.get('performers') or [])
+            ) if n
+        ]
         tags = [t.get('name') for t in (scene.get('tags') or []) if isinstance(t, dict) and t.get('name')]
         paths = scene.get('paths') or {}
         screenshot = paths.get('screenshot') if isinstance(paths, dict) else None
 
         hydrated = {
             'path': path,
+            'file_paths': file_paths,
             'title': scene.get('title'),
             'details': scene.get('details'),
             'date': scene.get('date'),
@@ -1485,26 +1493,34 @@ class SyncWorker:
             # Track which library section each candidate belongs to, so we can
             # write the confirmed match to match_cache after metadata update succeeds.
             _section_by_candidate_key: dict = {}
-            for section in sections:
-                try:
-                    confidence, item, candidates = find_plex_items_with_confidence(
-                        section,
-                        file_path,
-                        library_cache=library_cache,
-                        match_cache=match_cache,
-                        debug_logging=_dbg,
-                        path_mappings=path_mappings,
-                        full_path_matching=full_path_matching,
-                    )
-                    all_candidates.extend(candidates)
-                    for c in candidates:
-                        _section_by_candidate_key[c.key] = section.title
-                    if _dbg:
-                        log_info(f"[DEBUG] Section '{section.title}': {len(candidates)} candidate(s)")
-                except PlexNotFound:
-                    if _dbg:
-                        log_info(f"[DEBUG] Section '{section.title}': no match")
-                    continue  # No match in this section, try next
+            _path_by_candidate_key: dict = {}
+            # A merged Stash scene has several files; any of them may be the
+            # one Plex holds, so each is searched for.
+            scene_file_paths = [p for p in (data.get('file_paths') or []) if p]
+            if file_path not in scene_file_paths:
+                scene_file_paths.insert(0, file_path)
+            for stash_file in scene_file_paths:
+                for section in sections:
+                    try:
+                        confidence, item, candidates = find_plex_items_with_confidence(
+                            section,
+                            stash_file,
+                            library_cache=library_cache,
+                            match_cache=match_cache,
+                            debug_logging=_dbg,
+                            path_mappings=path_mappings,
+                            full_path_matching=full_path_matching,
+                        )
+                        all_candidates.extend(candidates)
+                        for c in candidates:
+                            _section_by_candidate_key.setdefault(c.key, section.title)
+                            _path_by_candidate_key.setdefault(c.key, stash_file)
+                        if _dbg:
+                            log_info(f"[DEBUG] Section '{section.title}': {len(candidates)} candidate(s)")
+                    except PlexNotFound:
+                        if _dbg:
+                            log_info(f"[DEBUG] Section '{section.title}': no match")
+                        continue  # No match in this section, try next
 
             _mark('find_candidates', _t)
 
@@ -1536,7 +1552,8 @@ class SyncWorker:
                     if section_title:
                         item_key = getattr(plex_item, 'key', None) or str(getattr(plex_item, 'ratingKey', None))
                         if item_key:
-                            match_cache.set_match(section_title, file_path, item_key)
+                            match_cache.set_match(
+                                section_title, _path_by_candidate_key.get(plex_item.key, file_path), item_key)
 
             # The same file can sit in more than one library (overlapping
             # library folders). When candidates are the Stash file itself by
@@ -1544,8 +1561,11 @@ class SyncWorker:
             # ambiguous; same-named files elsewhere are dropped.
             exact_targets = []
             if full_path_matching and len(unique_candidates) > 1:
-                expected = expected_plex_paths(file_path, path_mappings)
-                exact_targets = [c for c in unique_candidates if item_matches_path(c, expected)]
+                expected_sets = [expected_plex_paths(p, path_mappings) for p in scene_file_paths]
+                exact_targets = [
+                    c for c in unique_candidates
+                    if any(item_matches_path(c, expected) for expected in expected_sets)
+                ]
 
             # Apply confidence scoring
             confidence = None
@@ -1569,8 +1589,17 @@ class SyncWorker:
             else:
                 # LOW confidence - multiple matches
                 confidence = 'low'
-                paths = [c.media[0].parts[0].file if c.media and c.media[0].parts else c.key for c in unique_candidates]
-                obfuscated_paths = [obfuscate_path(p) for p in paths]
+                paths = []
+                for c in unique_candidates:
+                    part_files = [
+                        p.file for m in (c.media or []) for p in (m.parts or [])
+                        if getattr(p, 'file', None)
+                    ]
+                    paths.append(', '.join(part_files) if part_files else c.key)
+                obfuscated_paths = [
+                    ', '.join(obfuscate_path(p) for p in path.split(', ')) if ', ' in path else obfuscate_path(path)
+                    for path in paths
+                ]
                 if self.config.strict_matching:
                     log_warn(
                         f"LOW CONFIDENCE SKIPPED: scene {scene_id} "
@@ -1672,8 +1701,52 @@ class SyncWorker:
 
         return issues
 
+    @staticmethod
+    def _unpersisted_thumbs(plex_item, thumbs: dict) -> dict:
+        """Name -> expected photo for actors Plex holds without that photo."""
+        by_name = {
+            (getattr(a, 'tag', None) or '').casefold(): getattr(a, 'thumb', None)
+            for a in (getattr(plex_item, 'actors', None) or [])
+        }
+        return {
+            name: url for name, url in thumbs.items()
+            if name.casefold() in by_name and by_name[name.casefold()] != url
+        }
+
+    def _verify_actor_thumbs(self, plex_item, thumbs: dict, retry_edits: Optional[dict]) -> None:
+        """Check each photo sent with the actors is on the item; retry once if not.
+
+        Plex can keep an existing actor's old photo when only the thumb changes,
+        so the actor is removed and written again, once. A photo that still
+        doesn't stay is forgotten by the photo cache, so it isn't taken for a
+        working one next time.
+        """
+        bad = self._unpersisted_thumbs(plex_item, thumbs)
+        if not bad:
+            return
+        if retry_edits:
+            log_debug(f"Performer photos did not persist for {list(bad)}; removing and re-adding once")
+            try:
+                plex_item.edit(**{'actor[].tag.tag-': ','.join(bad)})
+                plex_item.edit(**retry_edits)
+                plex_item.reload()
+                bad = self._unpersisted_thumbs(plex_item, thumbs)
+            except Exception as e:
+                log_warn(f"Retry of performer photos failed: {e}")
+        if not bad:
+            return
+        log_warn(f"Plex did not keep the photo for {list(bad)}; will choose again next sync")
+        helper = getattr(self, '_performer_photos', None)
+        for name, url in bad.items():
+            try:
+                if helper is not None:
+                    helper.invalidate_assigned(name, url=url)
+            except Exception as e:
+                log_debug(f"Could not forget photo for {name}: {e}")
+
     def _verify_field_write(
-        self, plex_item, result, field: str, attr: str, expected: list, success_log: str
+        self, plex_item, result, field: str, attr: str, expected: list, success_log: str,
+        thumbs: Optional[dict] = None, retry_edits: Optional[dict] = None,
     ) -> None:
         """
         Confirm a batched indexed-tag write (actors/genres) actually took.
@@ -1693,6 +1766,8 @@ class SyncWorker:
             expected: Names that were sent in this write and must now be present
             success_log: Message to log at info level once the write is confirmed
         """
+        if thumbs:
+            self._verify_actor_thumbs(plex_item, thumbs, retry_edits)
         actual = [t.tag for t in getattr(plex_item, attr, [])]
         # Plex keeps the spelling of a name it already had ('Pool party' for
         # 'Pool Party'), so the check ignores case.
@@ -2036,11 +2111,16 @@ class SyncWorker:
                 plex_item.edit(**actor_edits)
                 if photos:
                     log_info(f"Set performer photos for {', '.join(photos)}")
-                if new_performers:
+                if new_performers or photos:
                     log_trace(f"Wrote {len(new_performers)} performers, pending verification: {new_performers}")
                     pending_verifications.append({
                         'field': 'performers', 'attr': 'actors', 'expected': new_performers,
-                        'success_log': f"Added {len(new_performers)} performers: {new_performers}",
+                        'success_log': (
+                            f"Added {len(new_performers)} performers: {new_performers}"
+                            if new_performers else f"Verified performer photos for {', '.join(photos)}"
+                        ),
+                        'thumbs': dict(photos),
+                        'retry_edits': {k: v for k, v in actor_edits.items() if k != 'actor[].tag.tag-'},
                     })
                 else:
                     if removed:
@@ -2100,7 +2180,8 @@ class SyncWorker:
                 from plex.performer_photos import PerformerPhotos
                 helper = PerformerPhotos(
                     self._stash_graphql, self._fetch_stash_image,
-                    data_dir=getattr(self, 'data_dir', None), mode=mode)
+                    data_dir=getattr(self, 'data_dir', None), mode=mode,
+                    include_disambiguation=getattr(self.config, 'performer_disambiguation', False) is True)
                 self._performer_photos = helper
             if mode == 'off':
                 # Photos are left alone, which means sending each performer

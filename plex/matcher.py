@@ -649,13 +649,18 @@ def find_plex_items_with_confidence(
         candidate_paths = []
         for item in candidates:
             try:
-                if hasattr(item, 'media') and item.media:
-                    if hasattr(item.media[0], 'parts') and item.media[0].parts:
-                        candidate_paths.append(item.media[0].parts[0].file)
+                # Every part path: an item may hold several files (merged versions)
+                item_paths = [
+                    p.file for m in (getattr(item, 'media', None) or [])
+                    for p in (getattr(m, 'parts', None) or [])
+                    if getattr(p, 'file', None)
+                ]
+                if item_paths:
+                    candidate_paths.append(item_paths)
             except (IndexError, AttributeError):
-                candidate_paths.append("<path unavailable>")
+                candidate_paths.append(["<path unavailable>"])
 
-        obfuscated_paths = [obfuscate_path(p) for p in candidate_paths]
+        obfuscated_paths = [[obfuscate_path(p) for p in ps] for ps in candidate_paths]
         log_warn(
             f"LOW confidence match for '{obfuscate_path(filename)}': "
             f"{len(candidates)} candidates found - {obfuscated_paths}"

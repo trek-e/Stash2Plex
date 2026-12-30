@@ -34,6 +34,7 @@ Requires Stash v0.32 or newer (scene file paths are read from `files { path }`).
 | <span id="sync_date"></span>`sync_date` | bool | `true` | — | `sync_master` |
 | <span id="sync_performers"></span>`sync_performers` | bool | `true` | — | `sync_master` |
 | <span id="performer_photos"></span>`performer_photos` | string | `auto` | `auto`, `stash-box`, `off` (`stashbox`, `_`/space variants normalised) | `sync_performers` |
+| <span id="performer_disambiguation"></span>`performer_disambiguation` | bool | `false` | Append the Stash performer disambiguation in parentheses (`Mike (2)`) so Plex keeps same-named performers separate | `sync_performers` |
 | <span id="sync_tags"></span>`sync_tags` | bool | `true` | — | `sync_master` |
 | <span id="max_tags"></span>`max_tags` | int | `100` | 10–500 | `sync_tags` |
 | <span id="sync_poster"></span>`sync_poster` | bool | `true` | — | `sync_master` |

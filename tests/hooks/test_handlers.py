@@ -1093,3 +1093,38 @@ class TestOnSceneUpdateEmptyCollectionPropagation:
 
         assert result is False
         mock_queue_manager.try_enqueue.assert_not_called()
+
+
+class TestSceneFetchDisambiguationAndPaths:
+    """Handler passes performer_disambiguation and every file path through."""
+
+    def _run(self, config):
+        from unittest.mock import MagicMock
+        from hooks.handlers import on_scene_update
+        stash = MagicMock()
+        stash.call_GQL.return_value = {'findScene': {
+            'id': '5', 'title': 'T', 'studio': {'name': 'S'},
+            'performers': [{'id': '1', 'name': 'Mike', 'disambiguation': '2'}],
+            'files': [{'path': '/a.mp4'}, {'path': '/b.mp4'}],
+        }}
+        qm = MagicMock()
+        on_scene_update(5, {'title': 'T'}, qm, stash=stash, config=config,
+                        sync_timestamps={})
+        return stash, qm.try_enqueue
+
+    def test_query_requests_disambiguation(self):
+        stash, _ = self._run(None)
+        assert 'disambiguation' in stash.call_GQL.call_args[0][0]
+
+    def test_disambiguation_and_file_paths(self):
+        from types import SimpleNamespace
+        _, enq = self._run(SimpleNamespace(performer_disambiguation=True))
+        data = enq.call_args[0][2]
+        assert data['performers'] == ['Mike (2)']
+        assert data['file_paths'] == ['/a.mp4', '/b.mp4']
+        assert data['path'] == '/a.mp4'
+
+    def test_default_off(self):
+        _, enq = self._run(None)
+        data = enq.call_args[0][2]
+        assert data['performers'] == ['Mike']

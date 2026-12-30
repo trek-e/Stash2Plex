@@ -555,3 +555,20 @@ class TestGapResult:
         assert result.gap_type == 'empty_metadata'
         assert result.scene_data == scene_data
         assert result.reason == 'Test reason'
+
+
+class TestMergedSceneFiles:
+    """A scene merged from several files matches Plex by any of them."""
+
+    def test_empty_metadata_found_via_second_file(self):
+        from reconciliation.detector import GapDetector
+        scene = {'id': '1', 'title': 'T', 'studio': {'name': 'S'},
+                 'files': [{'path': '/a.mp4'}, {'path': '/b.mp4'}]}
+        gaps = GapDetector().detect_empty_metadata([scene], {'/b.mp4': {}})
+        assert [g.scene_id for g in gaps] == [1]
+
+    def test_missing_not_reported_when_second_file_matched(self):
+        from reconciliation.detector import GapDetector
+        scene = {'id': '1', 'files': [{'path': '/a.mp4'}, {'path': '/b.mp4'}]}
+        assert GapDetector().detect_missing([scene], {}, {'/b.mp4'}) == []
+        assert len(GapDetector().detect_missing([scene], {}, set())) == 1

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from validation.quality import has_meaningful_metadata
+from validation.scene_extractor import get_scene_file_paths
 
 
 def _plex_has_meaningful_metadata_for_gap_check(data: dict[str, Any]) -> bool:
@@ -71,19 +72,12 @@ class GapDetector:
 
         for scene in stash_scenes:
             scene_id = scene.get('id')
-            files = scene.get('files', [])
+            # A merged scene has several files; any one of them may be in Plex
+            paths = get_scene_file_paths(scene)
+            file_path = next((p for p in paths if p in plex_items_metadata), None)
 
-            # Skip scenes without files
-            if not files:
-                continue
-
-            # Get the file path (assume first file for now)
-            file_path = files[0].get('path')
-            if not file_path:
-                continue
-
-            # Skip if no Plex match
-            if file_path not in plex_items_metadata:
+            # Skip if no files or no Plex match
+            if file_path is None:
                 continue
 
             plex_metadata = plex_items_metadata[file_path]
@@ -202,15 +196,10 @@ class GapDetector:
 
         for scene in stash_scenes:
             scene_id = scene.get('id')
-            files = scene.get('files', [])
+            paths = get_scene_file_paths(scene)
 
             # Skip scenes without files
-            if not files:
-                continue
-
-            # Get the file path (assume first file for now)
-            file_path = files[0].get('path')
-            if not file_path:
+            if not paths:
                 continue
 
             # Convert scene_id to int for sync_timestamps lookup
@@ -224,7 +213,7 @@ class GapDetector:
                 continue
 
             # Skip if file path has a known Plex match
-            if file_path in matched_paths:
+            if any(p in matched_paths for p in paths):
                 continue
 
             # This is a missing scene
