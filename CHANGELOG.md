@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-29
+
 ### Added
 
 - **`performer_disambiguation` setting**: appends the Stash performer disambiguation in parentheses (`Mike (2)`) so Plex keeps same-named performers separate. Off by default.
 
 ### Fixed
 
+- **Performer photos**: verifies uploaded loopback photo URLs before caching them as showable, verifies `actor.thumb` persistence after edit (retrying once via remove-and-readd on existing actors and evicting stale cache entries on failure), and allows `auto` mode to fall back to Stash uploads when a stash-box endpoint fails permanently.
 - **Merged scenes**: a scene with several files now matches Plex by any of its files in hooks, reconciliation and Plex-first lookups, not only the first.
 - **Matcher logging**: LOW-confidence candidate logs list every file path of each candidate.
 
