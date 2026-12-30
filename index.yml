@@ -6,11 +6,11 @@
   name: Stash2Plex
   metadata:
     description: Sync metadata from Stash to Plex with queue-based reliability. Features persistent queue, automatic retry with exponential backoff, circuit breaker with outage recovery, health monitoring, selective field sync toggles, and multi-library support.
-  version: 1.7.4
-  date: "2026-12-30 03:50:57"
+  version: 1.7.5
+  date: "2026-12-30 13:28:48"
   path: Stash2Plex.zip
-  sha256: 31b7d622fd8bd8bc388eb234204b4858b86e2b6d8080e817e3ccf96c312274e8
+  sha256: aa809049d3e46e0ebe4765e3c343813d4e6d56025ff5a56444db795d9885e5c3
   source_branch: "v1.x.x"
-  source_commit: "b547714feca5c083f11617726ab174b3e0c5f94f"
+  source_commit: "2bca5b86474a1bdee374873361d0fa092935a187"
   requires:
     - PythonDepManager
