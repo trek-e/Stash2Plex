@@ -9,7 +9,25 @@ reconciliation/engine.py (gap detection).
 from typing import Any, Optional
 
 
-def extract_scene_metadata(scene: dict[str, Any]) -> dict[str, Any]:
+def format_performer_name(performer: Any, include_disambiguation: bool = False) -> Optional[str]:
+    """Performer name for Plex, optionally with the Stash disambiguation.
+
+    "Mike" with disambiguation "2" becomes "Mike (2)" so Plex keeps
+    same-named performers apart. Returns None when there is no name.
+    """
+    if not isinstance(performer, dict):
+        return None
+    name = performer.get('name')
+    if not name:
+        return None
+    if include_disambiguation:
+        disambig = performer.get('disambiguation')
+        if isinstance(disambig, str) and disambig.strip():
+            return f"{name} ({disambig.strip()})"
+    return name
+
+
+def extract_scene_metadata(scene: dict[str, Any], include_disambiguation: bool = False) -> dict[str, Any]:
     """Extract flat metadata dict from a Stash GraphQL scene response.
 
     Handles nested fields (studio, performers, tags, paths) and normalizes
@@ -42,8 +60,8 @@ def extract_scene_metadata(scene: dict[str, Any]) -> dict[str, Any]:
 
     performers = scene.get('performers') or []
     data['performers'] = [
-        p.get('name') for p in performers
-        if isinstance(p, dict) and p.get('name')
+        n for n in (format_performer_name(p, include_disambiguation) for p in performers)
+        if n
     ]
 
     tags = scene.get('tags') or []
@@ -75,7 +93,18 @@ def get_scene_file_path(scene: dict[str, Any]) -> Optional[str]:
     Returns:
         File path string, or None if no files present.
     """
-    files = scene.get('files', [])
-    if not files or not isinstance(files[0], dict):
-        return None
-    return files[0].get('path')
+    paths = get_scene_file_paths(scene)
+    return paths[0] if paths else None
+
+
+def get_scene_file_paths(scene: dict[str, Any]) -> list[str]:
+    """All file paths of a Stash scene (a merged scene has several).
+
+    Order-preserving, without empty paths or duplicates.
+    """
+    paths: list[str] = []
+    for f in scene.get('files') or []:
+        path = f.get('path') if isinstance(f, dict) else None
+        if path and path not in paths:
+            paths.append(path)
+    return paths

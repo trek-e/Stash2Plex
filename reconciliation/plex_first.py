@@ -27,6 +27,7 @@ Linux file names that differ only in case are different files.
 from typing import Any, Dict, List, NamedTuple, Optional
 
 from shared.log import create_logger
+from validation.scene_extractor import get_scene_file_paths
 
 log_trace, log_debug, log_info, log_warn, log_error = create_logger("PlexFirst")
 
@@ -164,7 +165,7 @@ def stash_uses_backslashes(stash) -> bool:
 
 def index_stash_paths(stash, wanted: PathIndex, roots: Optional[List[str]],
                       page_size: int = INDEX_PAGE_SIZE, backslashes: bool = False) -> Dict[str, str]:
-    """Map each wanted key to the Stash scene whose first file it is.
+    """Map each wanted key to the Stash scene that has that file.
 
     Pages through the scenes under `roots` (all scenes when None) by ID,
     asking only for IDs and file paths. `backslashes`: Stash stores paths
@@ -187,11 +188,10 @@ def index_stash_paths(stash, wanted: PathIndex, roots: Optional[List[str]],
             }) or {}
             scenes = (data.get('findScenes') or {}).get('scenes') or []
             for scene in scenes:
-                files = scene.get('files') or []
-                if not files or not files[0].get('path'):
-                    continue
-                for key in wanted.keys_for(files[0]['path']):
-                    found.setdefault(key, str(scene['id']))
+                # Every file of a merged scene maps back to the scene
+                for path in get_scene_file_paths(scene):
+                    for key in wanted.keys_for(path):
+                        found.setdefault(key, str(scene['id']))
             if len(scenes) < page_size:
                 break
             last_id = int(scenes[-1]['id'])

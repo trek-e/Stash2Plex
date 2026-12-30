@@ -28,6 +28,8 @@ Set `poster_style` to `fit` (whole screenshot on a blurred backdrop) or `crop`. 
 
 `performer_photos`: `auto` (stash-box photo, else upload from Stash), `stash-box`, or `off`.
 
+`performer_disambiguation` (off by default): appends the Stash disambiguation to the performer name, for example `Mike (2)`, so Plex keeps same-named performers separate instead of merging them into one actor.
+
 ## Apply changes to already-synced scenes
 
 Settings only affect new syncs. To re-push metadata:

@@ -48,6 +48,10 @@ Symptom: `PlexNotFound: No Plex item found for filename`.
 
 Symptom: `LOW confidence match ... skipped (strict_matching=true)`. Rename files to be unique, enable `full_path_matching` with a correct path map, or set `strict_matching` to false (risk: wrong item updated).
 
+## Merged scenes and performer photos
+
+A Stash scene merged from several files matches when any one of its files is in Plex; the log lists every file path of each candidate Plex item when a match is ambiguous. If two performers share a name and Plex shows one actor (and one photo) for both, turn on `performer_disambiguation` so they sync as `Name (disambiguation)`.
+
 ## Timeouts
 
 - **Queue timeout, or processing stops mid-queue:** run **Process Queue**, which has no time limit, or use **Sync Recent Scenes to Plex** for smaller batches.

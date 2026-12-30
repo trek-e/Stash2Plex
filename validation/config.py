@@ -137,6 +137,11 @@ class Stash2PlexConfig(BaseModel):
                     "or else uploads the Stash photo into Plex; 'stash-box' never uploads; "
                     "'off' leaves photos alone"
     )
+    performer_disambiguation: bool = Field(
+        default=False,
+        description="Append Stash performer disambiguation in parentheses (e.g. 'Mike (2)') "
+                    "so Plex keeps same-named performers separate"
+    )
     sync_tags: bool = Field(
         default=True,
         description="Sync tags as Plex genres"
@@ -471,7 +476,7 @@ class Stash2PlexConfig(BaseModel):
         return 'auto'
 
     @field_validator(
-        'strict_matching', 'full_path_matching', 'preserve_plex_edits',
+        'strict_matching', 'full_path_matching', 'preserve_plex_edits', 'performer_disambiguation',
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline',
         'sync_date', 'sync_performers', 'sync_tags', 'sync_poster',
         'sync_background', 'sync_collection', 'trigger_plex_scan',
@@ -554,6 +559,7 @@ class Stash2PlexConfig(BaseModel):
             log_info(f"Scene poster style: {self.poster_style}")
         if self.sync_master and self.sync_performers:
             log_info(f"Performer photos: {self.performer_photos}")
+            log_info(f"Performer disambiguation: {self.performer_disambiguation}")
 
 
 def accepted_setting_names() -> set[str]:

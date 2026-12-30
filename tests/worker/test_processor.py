@@ -2665,3 +2665,174 @@ class TestRunBatchDeferredRowCountRegression:
             "run_batch() must not create new queue rows while deferring "
             "not-ready jobs"
         )
+
+
+class TestPerformerThumbVerification:
+    """actor.thumb must persist after the write; one remove-and-readd retry."""
+
+    @staticmethod
+    def _item(actors):
+        item = MagicMock()
+        item.studio = ""
+        item.title = "T"
+        item.summary = ""
+        item.actors = actors
+        item.genres = []
+        item.collections = []
+        return item
+
+    @staticmethod
+    def _actor(tag, thumb=None):
+        a = MagicMock()
+        a.tag = tag
+        a.thumb = thumb
+        return a
+
+    def _sync(self, worker, item, photos, performers=('Alice',)):
+        worker.config.preserve_plex_edits = False
+        helper = MagicMock()
+        worker._performer_photos = helper
+        with patch.object(worker, '_choose_performer_photos', return_value=photos):
+            worker._update_metadata(item, {'path': '/a.mp4', 'performers': list(performers)})
+        return helper
+
+    def test_persisted_thumb_needs_no_retry(self, processor_worker):
+        url = 'http://stash/p/alice.jpg'
+        item = self._item([self._actor('Alice', None)])
+
+        def edit(**kw):
+            item.actors[0].thumb = url
+        item.edit.side_effect = edit
+        helper = self._sync(processor_worker, item, {'Alice': url})
+        assert item.edit.call_count == 1
+        helper.invalidate_assigned.assert_not_called()
+
+    def test_unpersisted_thumb_retried_once_by_remove_and_readd(self, processor_worker):
+        url = 'http://stash/p/alice.jpg'
+        item = self._item([self._actor('Alice', 'http://old/a.jpg')])
+        calls = []
+
+        def edit(**kw):
+            calls.append(kw)
+            # Only the re-add after a removal sets the photo.
+            if 'actor[0].tag.thumb' in kw and len(calls) > 2:
+                item.actors[0].thumb = url
+        item.edit.side_effect = edit
+        helper = self._sync(processor_worker, item, {'Alice': url})
+        assert len(calls) == 3
+        assert calls[1] == {'actor[].tag.tag-': 'Alice'}
+        assert calls[2]['actor[0].tag.thumb'] == url
+        helper.invalidate_assigned.assert_not_called()
+
+    def test_persistent_failure_invalidates_cache_and_warns(self, processor_worker, capsys):
+        url = 'http://stash/p/alice.jpg'
+        item = self._item([self._actor('Alice', 'http://old/a.jpg')])
+        helper = self._sync(processor_worker, item, {'Alice': url})
+        # first write + exactly one remove + one re-add
+        assert item.edit.call_count == 3
+        helper.invalidate_assigned.assert_called_once_with('Alice', url=url)
+        assert "did not keep the photo" in capsys.readouterr().err
+
+    def test_two_mikes_get_distinct_actors_and_photos(self, processor_worker):
+        photos = {'Mike': 'http://s/1.jpg', 'Mike (2)': 'http://s/2.jpg'}
+        item = self._item([])
+
+        def edit(**kw):
+            item.actors = [
+                self._actor('Mike', kw.get('actor[0].tag.thumb')),
+                self._actor('Mike (2)', kw.get('actor[1].tag.thumb')),
+            ]
+        item.edit.side_effect = edit
+        self._sync(processor_worker, item, photos, performers=('Mike', 'Mike (2)'))
+        kw = item.edit.call_args_list[0].kwargs
+        assert kw['actor[0].tag.tag'] == 'Mike' and kw['actor[1].tag.tag'] == 'Mike (2)'
+        assert kw['actor[0].tag.thumb'] != kw['actor[1].tag.thumb']
+        assert item.edit.call_count == 1
+
+    def test_photo_helper_gets_disambiguation_flag(self, processor_worker):
+        processor_worker.config.performer_disambiguation = True
+        processor_worker.config.performer_photos = 'auto'
+        with patch('plex.performer_photos.PerformerPhotos') as cls:
+            cls.return_value.mode = 'auto'
+            cls.return_value.choose.return_value = {}
+            processor_worker._choose_performer_photos(MagicMock(), ['Mike'], {})
+        assert cls.call_args.kwargs['include_disambiguation'] is True
+
+
+class TestHydrationDisambiguationAndFiles:
+    def _hydrate(self, worker, scene):
+        import json
+        body = json.dumps({'data': {'findScene': scene}}).encode()
+        worker.config.stash_url = 'http://stash:9999'
+        worker.config.stash_api_key = None
+        worker.config.stash_session_cookie = None
+        with patch('worker.processor.safe_urlopen') as op, \
+                patch('worker.processor.read_limited', return_value=body):
+            op.return_value.__enter__.return_value = MagicMock()
+            return worker._hydrate_job_from_stash(5)
+
+    SCENE = {
+        'files': [{'path': '/a.mp4'}, {'path': '/b.mp4'}],
+        'performers': [{'name': 'Mike', 'disambiguation': '2'}, {'name': 'Mike', 'disambiguation': ''}],
+    }
+
+    def test_disambiguation_on(self, processor_worker):
+        processor_worker.config.performer_disambiguation = True
+        out = self._hydrate(processor_worker, dict(self.SCENE))
+        assert out['performers'] == ['Mike (2)', 'Mike']
+        assert out['file_paths'] == ['/a.mp4', '/b.mp4']
+        assert out['path'] == '/a.mp4'
+
+    def test_disambiguation_off(self, processor_worker):
+        processor_worker.config.performer_disambiguation = False
+        out = self._hydrate(processor_worker, dict(self.SCENE))
+        assert out['performers'] == ['Mike', 'Mike']
+
+
+class TestMergedSceneMatching:
+    def _item(self, key, path):
+        it = MagicMock()
+        it.key = key
+        it.media = [MagicMock()]
+        it.media[0].parts = [MagicMock()]
+        it.media[0].parts[0].file = path
+        return it
+
+    def _run(self, worker, items_by_path, file_paths):
+        from plex.exceptions import PlexNotFound
+        section = MagicMock()
+        section.title = 'Lib'
+        client = MagicMock()
+        client.server.library.sections.return_value = [section]
+        client.server.library.section.return_value = section
+        worker._plex_client = client
+
+        def find(sec, path, **kw):
+            if path in items_by_path:
+                its = items_by_path[path]
+                return ('high', its[0], its)
+            raise PlexNotFound("no")
+
+        job = {'scene_id': 9, 'update_type': 'metadata', 'job_id': 1,
+               'data': {'path': file_paths[0], 'file_paths': file_paths}}
+        with patch('plex.matcher.find_plex_items_with_confidence', side_effect=find), \
+                patch.object(worker, '_update_metadata') as upd:
+            res = worker._process_job(job)
+        return res, upd
+
+    def test_first_file_missing_second_present(self, processor_worker):
+        item = self._item('/k/2', '/b.mp4')
+        res, upd = self._run(processor_worker, {'/b.mp4': [item]}, ['/a.mp4', '/b.mp4'])
+        assert res == 'high'
+        assert upd.call_count == 1 and upd.call_args.args[0] is item
+
+    def test_both_files_in_separate_plex_items_updates_each(self, processor_worker):
+        a, b = self._item('/k/1', '/a.mp4'), self._item('/k/2', '/b.mp4')
+        res, upd = self._run(processor_worker, {'/a.mp4': [a], '/b.mp4': [b]}, ['/a.mp4', '/b.mp4'])
+        assert res == 'high'
+        assert {c.args[0] for c in upd.call_args_list} == {a, b}
+
+    def test_no_file_found_raises(self, processor_worker):
+        from plex.exceptions import PlexNotFound
+        with pytest.raises(PlexNotFound):
+            self._run(processor_worker, {}, ['/a.mp4', '/b.mp4'])

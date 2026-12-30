@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from typing import Any, Optional, TYPE_CHECKING
 
+from validation.scene_extractor import get_scene_file_paths
 from reconciliation.detector import GapDetector, GapResult, has_meaningful_metadata
 
 if TYPE_CHECKING:
@@ -32,7 +33,7 @@ _SCENE_FRAGMENT = """
             updated_at
             files { path }
             studio { name }
-            performers { name }
+            performers { name disambiguation }
             tags { name }
             paths { screenshot preview }
 """
@@ -65,14 +66,19 @@ def _plex_data_from_listing(scenes: list[dict[str, Any]], plex_first) -> tuple[d
     metadata: dict[str, dict[str, Any]] = {}
     matched: set[str] = set()
     for scene in scenes:
-        files = scene.get('files') or []
-        path = files[0].get('path') if files else None
-        if not path:
+        paths = get_scene_file_paths(scene)
+        if not paths:
             continue
-        entries = plex_first.plex_files.get(path) or []
+        path = paths[0]
+        # A merged scene has several files; any one of them in Plex counts.
+        entries = []
+        for candidate in paths:
+            entries = plex_first.plex_files.get(candidate) or []
+            if entries:
+                break
         if not entries:
             continue
-        matched.add(path)
+        matched.update(paths)
         metadata[path] = next((e.metadata for e in entries if e.metadata), entries[0].metadata)
     return metadata, matched
 
@@ -467,13 +473,11 @@ class GapDetectionEngine:
 
         for scene in scenes:
             scene_id = scene.get('id')
-            files = scene.get('files', [])
-            if not files:
+            scene_paths = get_scene_file_paths(scene)
+            if not scene_paths:
                 continue
 
-            file_path = files[0].get('path')
-            if not file_path:
-                continue
+            file_path = scene_paths[0]
 
             try:
                 scene_id_int = int(scene_id)
@@ -484,7 +488,7 @@ class GapDetectionEngine:
             # Skip expensive Plex matcher when scene is already up-to-date
             # (updated_at <= sync_timestamps[scene_id_int]).
             if scene_id_int in sync_timestamps:
-                matched_paths.add(file_path)
+                matched_paths.update(scene_paths)
                 updated_at_str = scene.get('updated_at')
                 if updated_at_str:
                     try:
@@ -501,38 +505,41 @@ class GapDetectionEngine:
             # look in every library and prefer the file at the exact path: one
             # library may hold only a same-named file from another folder.
             plex_item = None
-            exact_item = None
-            expected = expected_plex_paths(file_path, path_mappings) if full_path_matching else None
-            for lib_name, library in library_sections.items():
-                try:
-                    confidence, item, candidates = find_plex_items_with_confidence(
-                        library,
-                        file_path,
-                        library_cache=library_cache,
-                        match_cache=match_cache,
-                        debug_logging=self.config.debug_logging if hasattr(self.config, 'debug_logging') else False,
-                        path_mappings=path_mappings,
-                        full_path_matching=full_path_matching,
-                    )
-                except PlexNotFound:
-                    # Expected for missing items - not an error
-                    continue
-                except Exception as e:
-                    # Non-fatal matcher errors - log and continue
-                    log_debug(f"Matcher error for scene {scene_id}: {e}")
-                    continue
-                if expected is not None:
-                    exact_item = next((c for c in candidates if item_matches_path(c, expected)), None)
-                    if exact_item is not None:
-                        break
-                if plex_item is None and confidence == MatchConfidence.HIGH and item is not None:
-                    plex_item = item
-                    if expected is None:
-                        break
-            if exact_item is not None:
-                plex_item = exact_item
+            for candidate_path in scene_paths:
+                exact_item = None
+                expected = expected_plex_paths(candidate_path, path_mappings) if full_path_matching else None
+                for lib_name, library in library_sections.items():
+                    try:
+                        confidence, item, candidates = find_plex_items_with_confidence(
+                            library,
+                            candidate_path,
+                            library_cache=library_cache,
+                            match_cache=match_cache,
+                            debug_logging=self.config.debug_logging if hasattr(self.config, 'debug_logging') else False,
+                            path_mappings=path_mappings,
+                            full_path_matching=full_path_matching,
+                        )
+                    except PlexNotFound:
+                        # Expected for missing items - not an error
+                        continue
+                    except Exception as e:
+                        # Non-fatal matcher errors - log and continue
+                        log_debug(f"Matcher error for scene {scene_id}: {e}")
+                        continue
+                    if expected is not None:
+                        exact_item = next((c for c in candidates if item_matches_path(c, expected)), None)
+                        if exact_item is not None:
+                            break
+                    if plex_item is None and confidence == MatchConfidence.HIGH and item is not None:
+                        plex_item = item
+                        if expected is None:
+                            break
+                if exact_item is not None:
+                    plex_item = exact_item
+                if plex_item is not None:
+                    break
             if plex_item is not None:
-                matched_paths.add(file_path)
+                matched_paths.update(scene_paths)
 
             # Extract metadata if we found a match
             if plex_item is not None:
@@ -623,12 +630,10 @@ class GapDetectionEngine:
             examples = []
 
             for scene in scenes:
-                files = scene.get('files') or []
-                if not files:
+                scene_paths = get_scene_file_paths(scene)
+                if not scene_paths:
                     continue
-                file_path = files[0].get('path')
-                if not file_path:
-                    continue
+                file_path = scene_paths[0]
 
                 plex_meta = plex_items_metadata.get(file_path)
                 if not plex_meta:
@@ -792,12 +797,16 @@ class GapDetectionEngine:
         Returns:
             Job data dict, or None if scene has no files
         """
-        from validation.scene_extractor import extract_scene_metadata, get_scene_file_path
+        from validation.scene_extractor import extract_scene_metadata, get_scene_file_paths
 
-        file_path = get_scene_file_path(scene)
-        if not file_path:
+        file_paths = get_scene_file_paths(scene)
+        if not file_paths:
             return None
 
-        job_data = extract_scene_metadata(scene)
-        job_data['path'] = file_path
+        job_data = extract_scene_metadata(
+            scene,
+            include_disambiguation=getattr(self.config, 'performer_disambiguation', False) is True,
+        )
+        job_data['path'] = file_paths[0]
+        job_data['file_paths'] = file_paths
         return job_data

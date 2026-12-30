@@ -48,6 +48,7 @@ query FindScene($id: ID!) {
         performers {
             id
             name
+            disambiguation
         }
         tags {
             id
@@ -174,6 +175,7 @@ def on_scene_update(
     is_identification: bool = False,
     scan_already_checked: bool = False,
     defer_scene_fetch: bool = False,
+    config=None,
 ) -> bool:
     """
     Handle scene update event with fast enqueue.
@@ -248,6 +250,7 @@ def on_scene_update(
 
     # Fetch full scene data from Stash - needed for file path and complete metadata
     file_path = None
+    file_paths: list = []
     scene_data = {}
     if stash:
         try:
@@ -267,9 +270,15 @@ def on_scene_update(
                 scene = stash.find_scene(scene_id)
 
             if scene:
-                from validation.scene_extractor import extract_scene_metadata, get_scene_file_path
+                from validation.scene_extractor import (
+                    extract_scene_metadata, get_scene_file_path, get_scene_file_paths,
+                )
                 file_path = get_scene_file_path(scene) or file_path
-                scene_data.update(extract_scene_metadata(scene))
+                file_paths = get_scene_file_paths(scene)
+                scene_data.update(extract_scene_metadata(
+                    scene,
+                    include_disambiguation=getattr(config, 'performer_disambiguation', False) is True,
+                ))
 
         except Exception as e:
             import traceback
@@ -285,6 +294,7 @@ def on_scene_update(
     merged_data = dict(scene_data)
     merged_data.update(update_data)
     merged_data['path'] = file_path
+    merged_data['file_paths'] = file_paths or [file_path]
     update_data = merged_data
 
     # Don't sync if scene has no meaningful metadata to push — UNLESS this scene
@@ -370,7 +380,7 @@ def on_scene_update(
                 sanitized_data['tags'] = []
 
             # Preserve any extra fields from original update_data that we don't validate
-            for key in ['studio_id', 'performer_ids', 'tag_ids', 'rating', 'path', 'poster_url', 'background_url']:
+            for key in ['studio_id', 'performer_ids', 'tag_ids', 'rating', 'path', 'file_paths', 'poster_url', 'background_url']:
                 if key in update_data:
                     sanitized_data[key] = update_data[key]
 
