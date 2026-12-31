@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-31
+
 ### Added
 
 - **`sync_director` setting**: opt-in sync of Stash `director` to Plex Movie `director` tags (comma/semicolon-separated names are split, deduplicated, and locked). Off by default.
