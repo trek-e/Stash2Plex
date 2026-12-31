@@ -268,7 +268,7 @@ class DirectStashInterface:
         query = """
             query FindScene($id: ID!) {
                 findScene(id: $id) {
-                    id title details urls date rating100
+                    id title details urls date director rating100
                     files { path }
                     paths { screenshot stream }
                     studio { id name image_path parent_studio { id name details } }
@@ -1979,13 +1979,16 @@ def handle_scene_sync(raw_ids, stash):
     log_info(f"Sync to Plex: queued {queued} {noun}" + (f" ({'; '.join(parts)})" if parts else ""))
 
 
-def handle_bulk_sync(mode: str, stash, libraries=None):
+def handle_bulk_sync(mode: str, stash, libraries=None, force: bool = False):
     """Batch-query scenes from Stash and enqueue them for Plex sync.
 
     Args:
-        mode: 'all' for every scene in Plex, 'recent' for last 24 hours.
+        mode: 'all' for every scene in Plex, 'force_all' to re-sync every scene
+            in Plex ignoring sync timestamps and the 7-day completed dedup window,
+            'recent' for last 24 hours.
         stash: StashInterface for GQL queries.
-        libraries: With 'all', these Plex libraries instead of plex_library.
+        libraries: With 'all'/'force_all', these Plex libraries instead of plex_library.
+        force: Bypass sync timestamps and completed-job deduplication.
     """
     from validation.scene_extractor import (
         extract_scene_metadata, get_scene_file_path, get_scene_file_paths,
@@ -1995,6 +1998,10 @@ def handle_bulk_sync(mode: str, stash, libraries=None):
         log_error("No Stash connection available")
         return
 
+    if mode == 'force_all':
+        force = True
+        mode = 'all'
+
     try:
         scenes = _fetch_scenes_for_sync(mode, stash, libraries=libraries)
         if not scenes:
@@ -2002,9 +2009,11 @@ def handle_bulk_sync(mode: str, stash, libraries=None):
             return
 
         log_info(f"Found {len(scenes)} scenes to sync")
+        if force:
+            log_info("Force sync enabled: ignoring sync timestamps and 7-day completed deduplication")
 
         data_dir = get_plugin_data_dir()
-        current_timestamps = load_sync_timestamps(data_dir)
+        current_timestamps = {} if force else load_sync_timestamps(data_dir)
         queued = 0
         skipped = 0
         already_synced = 0
@@ -2020,7 +2029,7 @@ def handle_bulk_sync(mode: str, stash, libraries=None):
                 skipped += 1
                 continue
 
-            if _is_already_synced(scene, int(scene_id), current_timestamps):
+            if not force and _is_already_synced(scene, int(scene_id), current_timestamps):
                 already_synced += 1
                 continue
 
@@ -2033,7 +2042,12 @@ def handle_bulk_sync(mode: str, stash, libraries=None):
             if scene.get('_plex_listing'):
                 job_data['plex_listing'] = scene['_plex_listing']
 
-            result = queue_manager.try_enqueue(int(scene_id), "metadata", job_data)
+            result = queue_manager.try_enqueue(
+                int(scene_id),
+                "metadata",
+                job_data,
+                dedup_recently_completed=not force,
+            )
             if result.enqueued:
                 queued += 1
             else:
@@ -2060,6 +2074,7 @@ _BATCH_FRAGMENT = """
     title
     details
     date
+    director
     rating100
     updated_at
     files { path }

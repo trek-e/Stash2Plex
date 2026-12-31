@@ -6,7 +6,34 @@ Stash2Plex.py (bulk sync), hooks/handlers.py (event capture), and
 reconciliation/engine.py (gap detection).
 """
 
+import re
 from typing import Any, Optional
+
+
+def parse_directors(raw: Any) -> list[str]:
+    """Normalize Stash's director string (or list) into unique director names.
+
+    Splits on commas and semicolons, strips whitespace, drops empties, and
+    deduplicates case-insensitively while preserving order. Never splits on
+    '&' or 'and'.
+    """
+    if raw is None:
+        return []
+    parts = raw if isinstance(raw, (list, tuple)) else [raw]
+    seen: set[str] = set()
+    result: list[str] = []
+    for part in parts:
+        if not isinstance(part, str):
+            continue
+        for item in re.split(r'[,;]', part):
+            name = item.strip()
+            if not name:
+                continue
+            key = name.casefold()
+            if key not in seen:
+                seen.add(key)
+                result.append(name)
+    return result
 
 
 def format_performer_name(performer: Any, include_disambiguation: bool = False) -> Optional[str]:
@@ -69,6 +96,8 @@ def extract_scene_metadata(scene: dict[str, Any], include_disambiguation: bool =
         t.get('name') for t in tags
         if isinstance(t, dict) and t.get('name')
     ]
+
+    data['director'] = parse_directors(scene.get('director'))
 
     paths = scene.get('paths', {})
     if isinstance(paths, dict) and paths:

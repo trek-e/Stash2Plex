@@ -170,8 +170,10 @@ class TestPlexLimitsDict:
             MAX_TAGLINE_LENGTH,
             MAX_PERFORMER_NAME_LENGTH,
             MAX_TAG_NAME_LENGTH,
+            MAX_DIRECTOR_NAME_LENGTH,
             MAX_PERFORMERS,
             MAX_TAGS,
+            MAX_DIRECTORS,
             MAX_COLLECTIONS,
         )
 
@@ -181,14 +183,16 @@ class TestPlexLimitsDict:
         assert PLEX_LIMITS['tagline'] == MAX_TAGLINE_LENGTH
         assert PLEX_LIMITS['performer_name'] == MAX_PERFORMER_NAME_LENGTH
         assert PLEX_LIMITS['tag_name'] == MAX_TAG_NAME_LENGTH
+        assert PLEX_LIMITS['director_name'] == MAX_DIRECTOR_NAME_LENGTH
         assert PLEX_LIMITS['performers_count'] == MAX_PERFORMERS
         assert PLEX_LIMITS['tags_count'] == MAX_TAGS
+        assert PLEX_LIMITS['directors_count'] == MAX_DIRECTORS
         assert PLEX_LIMITS['collections_count'] == MAX_COLLECTIONS
 
     def test_plex_limits_has_expected_key_count(self):
-        """PLEX_LIMITS has exactly 9 keys."""
+        """PLEX_LIMITS has exactly 11 keys."""
         from validation.limits import PLEX_LIMITS
-        assert len(PLEX_LIMITS) == 9
+        assert len(PLEX_LIMITS) == 11
 
 
 class TestImports:

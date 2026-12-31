@@ -1264,6 +1264,7 @@ class SyncWorker:
                 title
                 details
                 date
+                director
                 rating100
                 files { path }
                 studio { name }
@@ -1298,7 +1299,7 @@ class SyncWorker:
         if not scene:
             raise PermanentError(f"Scene {scene_id} not found in Stash during deferred hydration")
 
-        from validation.scene_extractor import format_performer_name, get_scene_file_paths
+        from validation.scene_extractor import format_performer_name, get_scene_file_paths, parse_directors
         file_paths = get_scene_file_paths(scene)
         path = file_paths[0] if file_paths else None
         if not path:
@@ -1326,6 +1327,7 @@ class SyncWorker:
             'studio': studio.get('name') if isinstance(studio, dict) else None,
             'performers': performers,
             'tags': tags,
+            'director': parse_directors(scene.get('director')),
         }
         if screenshot:
             hydrated['poster_url'] = screenshot
@@ -1878,6 +1880,9 @@ class SyncWorker:
         if getattr(self.config, 'sync_tags', True) and 'tags' in data:
             _needs_reload |= self._sync_tags(plex_item, data, result, _dbg, _pending_verifications)
 
+        if getattr(self.config, 'sync_director', False) and 'director' in data:
+            _needs_reload |= self._sync_director(plex_item, data, result, _dbg, _pending_verifications)
+
         if getattr(self.config, 'sync_collection', True) and 'studio' in data:
             _needs_reload |= self._sync_collection(plex_item, data, result, scene_id=scene_id)
 
@@ -2381,6 +2386,97 @@ class SyncWorker:
         except Exception as e:
             log_warn(f" Failed to sync tags: {e}")
             result.add_warning('tags', e)
+            return False
+
+    def _sync_director(self, plex_item, data: dict, result, _dbg: bool, pending_verifications: list) -> bool:
+        """Sync Stash scene director(s) to Plex directors (indexed tag edit + verification).
+
+        Returns True if Plex item was edited and needs reload.
+        """
+        from validation.limits import MAX_DIRECTOR_NAME_LENGTH, MAX_DIRECTORS
+        from validation.sanitizers import sanitize_for_plex
+        from validation.scene_extractor import parse_directors
+
+        current_directors_raw = getattr(plex_item, 'directors', None)
+        current_directors = (
+            [d.tag for d in current_directors_raw]
+            if isinstance(current_directors_raw, (list, tuple))
+            else []
+        )
+
+        if self.config.preserve_plex_edits and current_directors:
+            log_trace("Preserving existing Plex directors (preserve_plex_edits=True)")
+            return False
+
+        directors = parse_directors(data.get('director'))
+
+        if not directors:
+            if not current_directors:
+                return False
+            try:
+                clear_edits = {
+                    'director.locked': 1,
+                    'director[].tag.tag-': ','.join(current_directors),
+                }
+                plex_item.edit(**clear_edits)
+                log_debug("Clearing directors (Stash value is empty)")
+                result.add_success('director')
+                return True
+            except Exception as e:
+                log_warn(f" Failed to clear directors: {e}")
+                result.add_warning('director', e)
+                return False
+
+        try:
+            sanitized = [
+                sanitize_for_plex(d, max_length=MAX_DIRECTOR_NAME_LENGTH)
+                for d in directors
+            ]
+            sanitized = [d for d in sanitized if d]
+            sanitized = list({d.casefold(): d for d in reversed(sanitized)}.values())[::-1]
+            if len(sanitized) > MAX_DIRECTORS:
+                log_warn(f"Truncating directors list from {len(sanitized)} to {MAX_DIRECTORS}")
+                sanitized = sanitized[:MAX_DIRECTORS]
+
+            if not sanitized:
+                return False
+
+            if _dbg:
+                log_info(f"[DEBUG] Directors: current={current_directors}, new_from_stash={sanitized}")
+            wanted = {d.casefold() for d in sanitized}
+            have = {d.casefold() for d in current_directors}
+            removed = (
+                [d for d in current_directors if d.casefold() not in wanted]
+                if not self.config.preserve_plex_edits
+                else []
+            )
+            new_directors = [d for d in sanitized if d.casefold() not in have]
+
+            if new_directors or removed:
+                director_edits = {f'director[{i}].tag.tag': name for i, name in enumerate(sanitized)}
+                if removed:
+                    director_edits['director[].tag.tag-'] = ','.join(removed)
+                director_edits['director.locked'] = 1
+                plex_item.edit(**director_edits)
+                if new_directors:
+                    log_trace(f"Wrote {len(new_directors)} director(s), pending verification: {new_directors}")
+                    pending_verifications.append({
+                        'field': 'director',
+                        'attr': 'directors',
+                        'expected': new_directors,
+                        'success_log': f"Added {len(new_directors)} director(s): {new_directors}",
+                    })
+                else:
+                    log_debug(f"Removed {len(removed)} stale director(s): {removed}")
+                    result.add_success('director')
+                return True
+            else:
+                log_trace(f"Directors already in Plex: {sanitized}")
+                result.add_success('director')
+                return False
+        except Exception as e:
+            log_warn(f" Failed to sync director: {e}")
+            result.add_warning('director', e)
             return False
 
     def _get_studio_collections(self):

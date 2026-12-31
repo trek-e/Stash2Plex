@@ -64,3 +64,38 @@ class TestConfigSetting:
         cfg = Stash2PlexConfig(plex_url='http://p:32400', plex_token='t' * 20,
                                performer_disambiguation=True)
         assert cfg.performer_disambiguation is True
+
+    def test_sync_director_default_off_and_boolean(self):
+        cfg = Stash2PlexConfig(plex_url='http://p:32400', plex_token='t' * 20)
+        assert cfg.sync_director is False
+        cfg_on = Stash2PlexConfig(plex_url='http://p:32400', plex_token='t' * 20,
+                                  sync_director='true')
+        assert cfg_on.sync_director is True
+
+
+class TestDirectorExtractionAndValidation:
+    def test_parse_directors_variants(self):
+        from validation.scene_extractor import parse_directors
+        assert parse_directors(None) == []
+        assert parse_directors('') == []
+        assert parse_directors('  Jane Doe  ') == ['Jane Doe']
+        assert parse_directors('Jane Doe, John Smith; jane doe') == ['Jane Doe', 'John Smith']
+        assert parse_directors('Smith & Wesson, Jack and Jill') == ['Smith & Wesson', 'Jack and Jill']
+        assert parse_directors(['Alice, Bob', 'bob; Carol']) == ['Alice', 'Bob', 'Carol']
+
+    def test_extract_scene_metadata_emits_director(self):
+        from validation.scene_extractor import extract_scene_metadata
+        assert extract_scene_metadata({'title': 'T', 'director': 'Jane Doe, John Doe'})['director'] == [
+            'Jane Doe', 'John Doe'
+        ]
+        assert extract_scene_metadata({'title': 'T', 'director': None})['director'] == []
+        assert extract_scene_metadata({'title': 'T'})['director'] == []
+
+    def test_sync_metadata_validates_director_from_string_or_list(self):
+        from validation.metadata import SyncMetadata
+        m1 = SyncMetadata(scene_id=1, title='T', director='Jane Doe; John Doe')
+        assert m1.director == ['Jane Doe', 'John Doe']
+        m2 = SyncMetadata(scene_id=1, title='T', director=['Jane Doe', 'jane doe'])
+        assert m2.director == ['Jane Doe']
+        m3 = SyncMetadata(scene_id=1, title='T', director='   ')
+        assert m3.director is None

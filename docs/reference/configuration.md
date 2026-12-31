@@ -37,6 +37,7 @@ Requires Stash v0.32 or newer (scene file paths are read from `files { path }`).
 | <span id="performer_disambiguation"></span>`performer_disambiguation` | bool | `false` | Append the Stash performer disambiguation in parentheses (`Mike (2)`) so Plex keeps same-named performers separate | `sync_performers` |
 | <span id="sync_tags"></span>`sync_tags` | bool | `true` | — | `sync_master` |
 | <span id="max_tags"></span>`max_tags` | int | `100` | 10–500 | `sync_tags` |
+| <span id="sync_director"></span>`sync_director` | bool | `false` | Sync Stash `director` to Plex Movie `director` tags (comma/semicolon-separated names are split) | `sync_master` |
 | <span id="sync_poster"></span>`sync_poster` | bool | `true` | — | `sync_master` |
 | <span id="poster_style"></span>`poster_style` | string | `fit` | `fit`, `crop` | `sync_poster` |
 | <span id="poster_backdrop_visibility"></span>`poster_backdrop_visibility` | int (%) | `25` | 0–100 (clamped) | `poster_style` = `fit` |

@@ -683,3 +683,52 @@ class TestExtractConfigFromInput:
 
             # The reused stash should be stored globally (hook handlers use it)
             assert Stash2Plex.stash_interface is mock_stash
+
+
+class TestForceBulkSync:
+    """Tests for mode='force_all' ('Force Sync All Scenes to Plex')."""
+
+    def test_force_all_task_declared_in_yml(self):
+        import os
+        yml_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'Stash2Plex.yml')
+        with open(yml_path) as f:
+            yml_content = f.read()
+        assert 'Force Sync All Scenes to Plex' in yml_content
+        assert 'mode: force_all' in yml_content
+
+    def test_force_all_bypasses_timestamps_and_recent_dedup(self, tmp_path):
+        import Stash2Plex
+        from types import SimpleNamespace
+
+        scene = {
+            'id': '42',
+            'title': 'Example',
+            'updated_at': '2026-01-01T00:00:00Z',
+            'files': [{'path': '/media/example.mp4'}],
+        }
+        qm = Mock()
+        qm.try_enqueue.return_value = SimpleNamespace(enqueued=True)
+        stash = Mock()
+
+        with patch('Stash2Plex.get_plugin_data_dir', return_value=str(tmp_path)), \
+             patch('Stash2Plex._fetch_scenes_for_sync', return_value=[scene]) as fetch_mock, \
+             patch('Stash2Plex.load_sync_timestamps', return_value={42: 9999999999.0}), \
+             patch('Stash2Plex._is_already_synced', return_value=True) as synced_mock, \
+             patch.object(Stash2Plex, 'queue_manager', qm), \
+             patch.object(Stash2Plex, 'config', SimpleNamespace(performer_disambiguation=True)):
+            Stash2Plex.handle_task({'mode': 'force_all'}, stash=stash)
+
+        fetch_mock.assert_called_once_with('all', stash, libraries=None)
+        synced_mock.assert_not_called()
+        assert qm.try_enqueue.call_args.kwargs['dedup_recently_completed'] is False
+
+        qm.reset_mock()
+        with patch('Stash2Plex.get_plugin_data_dir', return_value=str(tmp_path)), \
+             patch('Stash2Plex._fetch_scenes_for_sync', return_value=[scene]), \
+             patch('Stash2Plex.load_sync_timestamps', return_value={42: 9999999999.0}), \
+             patch('Stash2Plex._is_already_synced', return_value=True), \
+             patch.object(Stash2Plex, 'queue_manager', qm), \
+             patch.object(Stash2Plex, 'config', SimpleNamespace(performer_disambiguation=True)):
+            Stash2Plex.handle_task({'mode': 'all'}, stash=stash)
+
+        qm.try_enqueue.assert_not_called()

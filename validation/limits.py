@@ -13,10 +13,12 @@ MAX_SUMMARY_LENGTH = 10000      # Description/details
 MAX_TAGLINE_LENGTH = 255        # Short tagline
 MAX_PERFORMER_NAME_LENGTH = 255  # Individual performer name
 MAX_TAG_NAME_LENGTH = 255       # Individual tag name
+MAX_DIRECTOR_NAME_LENGTH = 255  # Individual director name
 
 # List field limits (count)
 MAX_PERFORMERS = 50             # Maximum performers per item
 MAX_TAGS = 100                  # Maximum tags per item
+MAX_DIRECTORS = 20              # Maximum directors per item
 MAX_COLLECTIONS = 20            # Maximum collections per item
 
 # Convenience dict for programmatic access
@@ -27,7 +29,9 @@ PLEX_LIMITS = {
     'tagline': MAX_TAGLINE_LENGTH,
     'performer_name': MAX_PERFORMER_NAME_LENGTH,
     'tag_name': MAX_TAG_NAME_LENGTH,
+    'director_name': MAX_DIRECTOR_NAME_LENGTH,
     'performers_count': MAX_PERFORMERS,
     'tags_count': MAX_TAGS,
+    'directors_count': MAX_DIRECTORS,
     'collections_count': MAX_COLLECTIONS,
 }

@@ -1128,3 +1128,28 @@ class TestSceneFetchDisambiguationAndPaths:
         _, enq = self._run(None)
         data = enq.call_args[0][2]
         assert data['performers'] == ['Mike']
+
+
+class TestDirectorHookHandling:
+    def test_requires_plex_sync_accepts_director(self):
+        from hooks.handlers import requires_plex_sync
+        assert requires_plex_sync({'director': 'Jane Doe'}) is True
+
+    def test_on_scene_update_passes_and_clears_director(self):
+        from unittest.mock import MagicMock
+        from hooks.handlers import on_scene_update
+        stash = MagicMock()
+        stash.call_GQL.return_value = {'findScene': {
+            'id': '5', 'title': 'T', 'studio': {'name': 'S'},
+            'director': 'Old Dir',
+            'files': [{'path': '/a.mp4'}],
+        }}
+        qm = MagicMock()
+        on_scene_update(5, {'title': 'T', 'director': 'Jane Doe, John Smith'}, qm,
+                        stash=stash, sync_timestamps={1: 1.0})
+        assert qm.try_enqueue.call_args[0][2]['director'] == ['Jane Doe', 'John Smith']
+
+        qm.reset_mock()
+        on_scene_update(5, {'title': 'T', 'director': ''}, qm,
+                        stash=stash, sync_timestamps={5: 1.0})
+        assert qm.try_enqueue.call_args[0][2]['director'] == []

@@ -28,6 +28,7 @@ _SCENE_FRAGMENT = """
             title
             details
             date
+            director
             created_at
             rating100
             updated_at
