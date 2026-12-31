@@ -8,7 +8,9 @@ to ensure clean data before enqueueing for Plex sync.
 from pydantic import BaseModel, Field, field_validator, ValidationError
 from typing import Optional, Any
 
+from validation.limits import MAX_DIRECTOR_NAME_LENGTH
 from validation.sanitizers import sanitize_for_plex
+from validation.scene_extractor import parse_directors
 from shared.log import create_logger
 _, log_debug, _, _, _ = create_logger("Validation")
 
@@ -55,6 +57,7 @@ class SyncMetadata(BaseModel):
     studio: Optional[str] = Field(default=None, max_length=255, description="Studio name")
     performers: Optional[list[str]] = Field(default=None, description="Performer names")
     tags: Optional[list[str]] = Field(default=None, description="Tag names")
+    director: Optional[list[str]] = Field(default=None, description="Director names")
 
     @field_validator('title', mode='before')
     @classmethod
@@ -115,6 +118,27 @@ class SyncMetadata(BaseModel):
         ]
         # Filter out empty strings after sanitization
         return [s for s in sanitized if s] or None
+
+    @field_validator('director', mode='before')
+    @classmethod
+    def sanitize_director(cls, v: Any) -> Optional[list[str]]:
+        """Sanitize director string or list into a deduplicated list."""
+        if v is None:
+            return None
+        if not isinstance(v, (str, list, tuple)):
+            return None
+        parsed = parse_directors(v)
+        seen: set[str] = set()
+        sanitized: list[str] = []
+        for item in parsed:
+            clean = sanitize_for_plex(item, max_length=MAX_DIRECTOR_NAME_LENGTH)
+            if not clean:
+                continue
+            key = clean.casefold()
+            if key not in seen:
+                seen.add(key)
+                sanitized.append(clean)
+        return sanitized or None
 
 
 def validate_metadata(data: dict) -> tuple[Optional[SyncMetadata], Optional[str]]:

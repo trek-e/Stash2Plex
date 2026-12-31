@@ -37,6 +37,7 @@ query FindScene($id: ID!) {
         title
         details
         date
+        director
         rating100
         files {
             path
@@ -125,6 +126,7 @@ def requires_plex_sync(update_data: dict) -> bool:
         'rating100',
         'date',
         'rating',
+        'director',
         'studio',
         'performers',
         'tags'
@@ -323,7 +325,7 @@ def on_scene_update(
         }
 
         # Add optional fields if present
-        for field in ['details', 'rating100', 'date', 'studio', 'performers', 'tags']:
+        for field in ['details', 'rating100', 'date', 'studio', 'director', 'performers', 'tags']:
             if field in update_data and update_data[field] is not None:
                 validation_data[field] = update_data[field]
 
@@ -378,6 +380,11 @@ def on_scene_update(
                 sanitized_data['tags'] = validated.tags
             elif 'tags' in update_data:
                 sanitized_data['tags'] = []
+
+            if validated.director is not None:
+                sanitized_data['director'] = validated.director
+            elif 'director' in update_data:
+                sanitized_data['director'] = []
 
             # Preserve any extra fields from original update_data that we don't validate
             for key in ['studio_id', 'performer_ids', 'tag_ids', 'rating', 'path', 'file_paths', 'poster_url', 'background_url']:

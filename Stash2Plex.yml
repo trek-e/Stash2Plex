@@ -33,6 +33,10 @@ tasks:
     description: Sync every scene whose file is in your Plex libraries (starts from Plex's list of files; scenes synced since their last change are skipped)
     defaultArgs:
       mode: all
+  - name: Force Sync All Scenes to Plex
+    description: Re-sync every scene whose file is in your Plex libraries, ignoring sync timestamps and the 7-day completed deduplication window (use after enabling settings such as Performer Disambiguation or Sync Director)
+    defaultArgs:
+      mode: force_all
   - name: Sync Recent Scenes to Plex
     description: Sync scenes updated in the last 24 hours
     defaultArgs:
@@ -196,6 +200,10 @@ settings:
   sync_tags:
     displayName: "Sync Tags"
     description: "Sync tags as genres in Plex"
+    type: BOOLEAN
+  sync_director:
+    displayName: "Sync Director"
+    description: "Sync director(s) from Stash to Plex (Movie libraries; comma/semicolon-separated names are split). Off by default."
     type: BOOLEAN
   sync_poster:
     displayName: "Sync Poster"

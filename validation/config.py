@@ -146,6 +146,10 @@ class Stash2PlexConfig(BaseModel):
         default=True,
         description="Sync tags as Plex genres"
     )
+    sync_director: bool = Field(
+        default=False,
+        description="Sync director(s) from Stash to Plex (Movie libraries)"
+    )
     sync_poster: bool = Field(
         default=True,
         description="Sync poster image from Stash to Plex"
@@ -478,7 +482,7 @@ class Stash2PlexConfig(BaseModel):
     @field_validator(
         'strict_matching', 'full_path_matching', 'preserve_plex_edits', 'performer_disambiguation',
         'sync_master', 'sync_studio', 'sync_summary', 'sync_tagline',
-        'sync_date', 'sync_performers', 'sync_tags', 'sync_poster',
+        'sync_date', 'sync_performers', 'sync_tags', 'sync_director', 'sync_poster',
         'sync_background', 'sync_collection', 'trigger_plex_scan',
         'skip_not_found', 'collection_network', 'collection_details',
         'collection_text_posters', 'collection_sort_ignore_prefix',
@@ -536,7 +540,7 @@ class Stash2PlexConfig(BaseModel):
         # Log field sync toggle summary
         toggles_off = [k.replace('sync_', '') for k in [
             'sync_studio', 'sync_summary', 'sync_tagline', 'sync_date',
-            'sync_performers', 'sync_tags', 'sync_poster', 'sync_background', 'sync_collection'
+            'sync_performers', 'sync_tags', 'sync_director', 'sync_poster', 'sync_background', 'sync_collection'
         ] if not getattr(self, k, True)]
         if not self.sync_master:
             log_info("Field sync: MASTER OFF (all fields disabled)")

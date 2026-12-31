@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`sync_director` setting**: opt-in sync of Stash `director` to Plex Movie `director` tags (comma/semicolon-separated names are split, deduplicated, and locked). Off by default.
+- **Force Sync All Scenes to Plex (`mode: force_all`)**: re-queues every scene in your Plex libraries, bypassing `sync_timestamps.db` and the 7-day completed-job deduplication window so setting changes like `performer_disambiguation` or `sync_director` can be pushed across the whole library.
+
 ## [1.7.5] - 2026-12-30
 
 ### Fixed

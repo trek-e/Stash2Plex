@@ -6,7 +6,7 @@ All settings live in the **Settings** window (Settings > Plugins > Stash2Plex > 
 
 1. Open the **What to sync** tab.
 2. Make sure the master toggle (`sync_master`) is on.
-3. Switch off fields you don't want (`sync_studio`, `sync_summary`, `sync_tagline`, `sync_date`, `sync_performers`, `sync_tags`, `sync_poster`, `sync_background`, `sync_collection`).
+3. Switch off fields you don't want (`sync_studio`, `sync_summary`, `sync_tagline`, `sync_date`, `sync_performers`, `sync_tags`, `sync_poster`, `sync_background`, `sync_collection`), or turn on optional fields like `sync_director` (for Plex Movie libraries).
 4. **Save**.
 
 ## Keep edits you made in Plex
@@ -35,7 +35,7 @@ Set `poster_style` to `fit` (whole screenshot on a blurred backdrop) or `crop`. 
 Settings only affect new syncs. To re-push metadata:
 
 1. Run **Clear Match Cache** from the plugin's tasks.
-2. Select the scenes in a list and click **Sync N scenes to Plex**, or run **Sync All Scenes to Plex**. Both re-queue scenes even if synced before.
+2. Select the scenes in a list and click **Sync N scenes to Plex**, or run **Force Sync All Scenes to Plex** (with `preserve_plex_edits` off). Both re-queue scenes even if synced before.
 
 ## Hide the toolbar buttons
 

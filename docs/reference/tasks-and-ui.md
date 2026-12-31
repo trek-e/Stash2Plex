@@ -13,6 +13,7 @@ All 17 tasks declared in `Stash2Plex.yml` (Settings → Tasks → Plugin Tasks):
 | Task name | `mode` | Effect |
 |-----------|--------|--------|
 | Sync All Scenes to Plex | `all` | Starts from the files in your Plex libraries, queues the matching Stash scenes; scenes synced since their last change are skipped. |
+| Force Sync All Scenes to Plex | `force_all` | Re-queues every scene whose file is in your Plex libraries, ignoring sync timestamps and the 7-day completed deduplication window (use after toggling `performer_disambiguation`, `sync_director`, or upgrading to replace legacy performer photos; requires `preserve_plex_edits` off to overwrite existing Plex tags/actors). |
 | Sync Recent Scenes to Plex | `recent` | Queues scenes updated in the last 24 hours. |
 | View Queue Status | `queue_status` | Logs queue and DLQ statistics. |
 | Clear Pending Queue | `clear_queue` | Removes all pending items (completed/in-progress unaffected). |
@@ -51,7 +52,7 @@ A **Settings** button appears beside Stash2Plex in Settings → Plugins (`ui/sta
 | Tab | Settings |
 |-----|----------|
 | Plex | `plex_url`, `plex_token`, `plex_library`, `plex_unmatched_path_map` |
-| What to sync | `sync_master`, `sync_studio`, `sync_summary`, `sync_tagline`, `sync_date`, `sync_performers`, `performer_photos`, `sync_tags`, `max_tags`, `sync_poster`, `poster_style`, `poster_backdrop_visibility`, `sync_background`, `preserve_plex_edits` |
+| What to sync | `sync_master`, `sync_studio`, `sync_summary`, `sync_tagline`, `sync_date`, `sync_performers`, `performer_photos`, `performer_disambiguation`, `sync_tags`, `max_tags`, `sync_director`, `sync_poster`, `poster_style`, `poster_backdrop_visibility`, `sync_background`, `preserve_plex_edits` |
 | Collections | `sync_collection`, `collection_site_prefix`, `collection_network`, `collection_network_prefix`, `collection_details`, `collection_text_posters`, `collection_sort_ignore_prefix` |
 | Matching | `strict_matching`, `full_path_matching`, `skip_not_found`, `trigger_plex_scan` |
 | Reconcile | `reconcile_interval`, `reconcile_scope`, `reconcile_missing` |

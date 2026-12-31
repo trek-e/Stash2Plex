@@ -2836,3 +2836,103 @@ class TestMergedSceneMatching:
         from plex.exceptions import PlexNotFound
         with pytest.raises(PlexNotFound):
             self._run(processor_worker, {}, ['/a.mp4', '/b.mp4'])
+
+
+class TestSyncDirector:
+    def _director_tag(self, name):
+        t = MagicMock()
+        t.tag = name
+        return t
+
+    def test_disabled_by_default_in_update_metadata(self, processor_worker):
+        item = MagicMock()
+        item.title = 'T'
+        item.directors = []
+        processor_worker.config.sync_director = False
+        processor_worker.config.sync_poster = False
+        processor_worker.config.sync_background = False
+        processor_worker.config.sync_performers = False
+        processor_worker.config.sync_tags = False
+        processor_worker.config.sync_collection = False
+        with patch.object(processor_worker, '_sync_director') as sd:
+            processor_worker._update_metadata(item, {'title': 'T', 'director': ['Jane Doe']})
+        sd.assert_not_called()
+
+    def test_adds_directors_and_queues_verification(self, processor_worker):
+        from validation.errors import PartialSyncResult
+        item = MagicMock()
+        item.directors = []
+        pending = []
+        result = PartialSyncResult()
+        reload = processor_worker._sync_director(
+            item, {'director': ['Jane Doe', 'John Smith']}, result, False, pending
+        )
+        assert reload is True
+        edits = item.edit.call_args.kwargs
+        assert edits['director[0].tag.tag'] == 'Jane Doe'
+        assert edits['director[1].tag.tag'] == 'John Smith'
+        assert edits['director.locked'] == 1
+        assert len(pending) == 1
+        assert pending[0]['attr'] == 'directors'
+        assert pending[0]['expected'] == ['Jane Doe', 'John Smith']
+
+    def test_replaces_stale_director(self, processor_worker):
+        from validation.errors import PartialSyncResult
+        item = MagicMock()
+        item.directors = [self._director_tag('Old Dir')]
+        pending = []
+        reload = processor_worker._sync_director(
+            item, {'director': ['New Dir']}, PartialSyncResult(), False, pending
+        )
+        assert reload is True
+        edits = item.edit.call_args.kwargs
+        assert edits['director[].tag.tag-'] == 'Old Dir'
+        assert edits['director[0].tag.tag'] == 'New Dir'
+
+    def test_clears_directors_when_emptied_and_noop_when_already_empty(self, processor_worker):
+        from validation.errors import PartialSyncResult
+        item = MagicMock()
+        item.directors = []
+        assert processor_worker._sync_director(item, {'director': []}, PartialSyncResult(), False, []) is False
+        item.edit.assert_not_called()
+
+        item.directors = [self._director_tag('Jane Doe')]
+        assert processor_worker._sync_director(item, {'director': []}, PartialSyncResult(), False, []) is True
+        assert item.edit.call_args.kwargs == {'director.locked': 1, 'director[].tag.tag-': 'Jane Doe'}
+
+    def test_case_only_and_preserve_edits_and_truncation(self, processor_worker):
+        from validation.errors import PartialSyncResult
+        from validation.limits import MAX_DIRECTORS
+        item = MagicMock()
+        item.directors = [self._director_tag('jane doe')]
+        assert processor_worker._sync_director(item, {'director': ['Jane Doe']}, PartialSyncResult(), False, []) is False
+        item.edit.assert_not_called()
+
+        processor_worker.config.preserve_plex_edits = True
+        assert processor_worker._sync_director(item, {'director': ['Other']}, PartialSyncResult(), False, []) is False
+        item.edit.assert_not_called()
+
+        processor_worker.config.preserve_plex_edits = False
+        item.directors = []
+        many = [f'Dir {i}' for i in range(MAX_DIRECTORS + 5)]
+        assert processor_worker._sync_director(item, {'director': many}, PartialSyncResult(), False, []) is True
+        edits = item.edit.call_args.kwargs
+        assert f'director[{MAX_DIRECTORS - 1}].tag.tag' in edits
+        assert f'director[{MAX_DIRECTORS}].tag.tag' not in edits
+
+    def test_hydration_includes_director(self, processor_worker):
+        import json
+        body = json.dumps({'data': {'findScene': {
+            'files': [{'path': '/a.mp4'}],
+            'director': 'Jane Doe, John Smith',
+            'performers': [],
+            'tags': [],
+        }}}).encode()
+        processor_worker.config.stash_url = 'http://stash:9999'
+        processor_worker.config.stash_api_key = None
+        processor_worker.config.stash_session_cookie = None
+        with patch('worker.processor.safe_urlopen') as op, \
+                patch('worker.processor.read_limited', return_value=body):
+            op.return_value.__enter__.return_value = MagicMock()
+            out = processor_worker._hydrate_job_from_stash(5)
+        assert out['director'] == ['Jane Doe', 'John Smith']

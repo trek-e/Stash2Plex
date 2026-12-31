@@ -504,7 +504,7 @@ class TestYmlTaskHandlerContract:
 
     # Bulk-sync modes are routed through handle_bulk_sync(), not
     # _MANAGEMENT_HANDLERS — see Stash2Plex.handle_task().
-    BULK_SYNC_MODES = {'all', 'recent'}
+    BULK_SYNC_MODES = {'all', 'force_all', 'recent'}
 
     def _yml_modes(self):
         import os
