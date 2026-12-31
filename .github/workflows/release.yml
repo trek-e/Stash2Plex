@@ -181,20 +181,38 @@ jobs:
 
       - name: Generate release notes
         id: notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG_NAME: ${{ github.ref_name }}
         run: |
-          PREV_TAG=$(git tag --sort=-v:refname 'v1.*' | grep -v "^${GITHUB_REF_NAME}$" | head -1)
-          if [ -n "$PREV_TAG" ]; then
-            NOTES=$(git log --pretty=format:"- %s" "${PREV_TAG}..${GITHUB_REF_NAME}" -- '*.py' '*.yml' ':!tests/' ':!.github/' | grep -v "^- chore:" || true)
+          BODY=""
+          if [ -f CHANGELOG.md ]; then
+            BODY=$(python3 - <<'PY'
+          import os, re
+          ver = os.environ["VERSION"]
+          with open("CHANGELOG.md", encoding="utf-8") as f:
+              text = f.read()
+          m = re.search(rf"(?ms)^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text)
+          if m:
+              print(m.group(1).strip())
+          PY
+          )
           fi
-          if [ -z "$NOTES" ]; then
-            NOTES="- Bug fixes and improvements"
+          if [ -z "$BODY" ]; then
+            PREV_TAG=$(git tag -l --sort=-v:refname 'v1.*' | grep -v "^${TAG_NAME}$" | head -1 || true)
+            NOTES=""
+            if [ -n "$PREV_TAG" ]; then
+              NOTES=$(git log --pretty=format:"- %s" "${PREV_TAG}..${TAG_NAME}" -- '*.py' '*.yml' ':!tests/' ':!.github/' | grep -v "^- chore:" || true)
+            fi
+            if [ -z "$NOTES" ]; then
+              NOTES="- Bug fixes and improvements"
+            fi
+            BODY=$(printf "### Changes\n\n%s" "$NOTES")
           fi
           {
             DELIM="EOF_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
             echo "body<<${DELIM}"
-            echo "### Changes"
-            echo ""
-            echo "$NOTES"
+            echo "$BODY"
             echo "${DELIM}"
           } >> "$GITHUB_OUTPUT"
 
