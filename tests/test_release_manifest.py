@@ -242,3 +242,20 @@ def test_release_build_step_removes_stale_zip_before_building():
         f"in the 'Build plugin zip' step of {RELEASE_YML.relative_to(REPO_ROOT)}, "
         "otherwise the fresh archive gets deleted immediately after being built."
     )
+
+
+def test_release_notes_reads_changelog_and_lists_tags_safely():
+    """Generate release notes must extract from CHANGELOG.md and never call
+    `git tag --sort=...` without `-l`/`--list` (which tries to create a tag
+    literally named 'v1.*' and falls back to 'Bug fixes and improvements')."""
+    text = RELEASE_YML.read_text()
+    assert "CHANGELOG.md" in text
+    assert not re.search(r"git\s+tag\s+--sort=", text), (
+        "git tag --sort=... without -l/--list treats the pattern as a new tag name"
+    )
+    changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    m = re.search(r"(?ms)^## \[1\.8\.0\][^\n]*\n(.*?)(?=^## \[|\Z)", changelog)
+    assert m is not None
+    body = m.group(1).strip()
+    assert "sync_director" in body
+    assert "Force Sync All Scenes" in body
